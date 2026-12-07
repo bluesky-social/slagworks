@@ -25,6 +25,19 @@ inputs:
 runs:
   using: composite
   steps:
+    # The runner image lists the Azure Ubuntu mirror first. Some of its nodes
+    # serve at about 0.1 MB/s, and apt neither times out on a slow transfer nor
+    # moves to the next mirror, so an install that lands on one hangs
+    # (actions/runner-images#14823). Without the line, apt uses the next entry,
+    # archive.ubuntu.com.
+    - name: Take the Azure mirror out of the runner's apt sources
+      shell: bash
+      run: |
+        if [ -f /etc/apt/apt-mirrors.txt ]; then
+          sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+          cat /etc/apt/apt-mirrors.txt
+        fi
+
     - name: Install build deps
       shell: bash
       run: |
@@ -56,21 +69,65 @@ runs:
     # keys. restore-keys is deliberately absent: a partial hit would ship
     # stale package versions.
     - name: Build cache
+      id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: phase-a-cache
         key: phase-a-${{ hashFiles('scripts/image-build/packages-pxe.txt', 'scripts/image-build/packages-deploy.txt', 'scripts/image-build/apt-snapshot.txt', 'scripts/image-build/build.sh', 'scripts/image-build/apt-repos.sh', 'scripts/image-build/mdadm.conf', 'assets/initramfs/scripts/slagworks', 'assets/initramfs/hooks/slagworks', 'recovery_authorized_keys') }}
 
+    # The build downloads about 1 GB of packages over a handful of long-lived
+    # connections, and a mirror chosen by assumption has turned out too slow to
+    # finish it: the Azure mirror served half the connections from a westus2
+    # runner at about 0.1 MB/s (2026-12). So measure instead: take the first
+    # mirror that delivers 32 MiB of a real package file within 4 seconds on five
+    # fresh connections in a row, and stop here with the numbers if none does.
+    # Skipped on a cache hit, which downloads nothing.
+    - name: Pick the build mirror
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        suite=noble
+        pick=""
+        for m in http://us.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu http://azure.archive.ubuntu.com/ubuntu; do
+          # A large package file named by the mirror's own index, so no
+          # package version is pinned here.
+          file=$(curl -fsS --max-time 20 "$m/dists/$suite/main/binary-amd64/Packages.gz" | zcat \
+            | awk '/^Filename:/{f=$2} /^Size:/{if (!big && $2 > 67108864) big=f} END{print big}') || file=""
+          if [ -z "$file" ]; then
+            echo "$m: could not read the package index"
+            continue
+          fi
+          ok=1
+          for i in 1 2 3 4 5; do
+            read -r bytes speed ip < <(curl -sS -o /dev/null --max-time 4 -r 0-33554431 \
+              -w '%{size_download} %{speed_download} %{remote_ip}\n' "$m/$file" 2>/dev/null) || true
+            printf '%s connection %d: %s MB/s from %s\n' "$m" "$i" \
+              "$(awk -v s="${speed:-0}" 'BEGIN{printf "%.1f", s/1048576}')" "${ip:-?}"
+            if [ "${bytes:-0}" != 33554432 ]; then
+              ok=0
+              break
+            fi
+          done
+          if [ "$ok" = 1 ]; then
+            pick=$m
+            break
+          fi
+        done
+        if [ -z "$pick" ]; then
+          echo "::error::no apt mirror delivered 32 MiB within 4 seconds on five connections in a row; the samples are above"
+          exit 1
+        fi
+        echo "Using $pick"
+        echo "APT_BUILD_MIRROR=$pick" >> "$GITHUB_ENV"
+
     - name: Build image
       shell: bash
       env:
-        # GitHub-hosted runners sit in Azure; its Ubuntu mirror is the fast
-        # one to download from there. Other mirrors can be slow enough to
-        # hit the job timeout. It is the build mirror only: the image's
-        # sources.list gets build.sh's default SLAGWORKS_APT_MIRROR, which
-        # the cache key covers because build.sh is hashed. A caller that
-        # sets SLAGWORKS_APT_MIRROR here must add it to the key.
-        SLAGWORKS_APT_BUILD_MIRROR: http://azure.archive.ubuntu.com/ubuntu
+        # The mirror measured above. It is the build mirror only: the
+        # image's sources.list gets build.sh's default SLAGWORKS_APT_MIRROR,
+        # which the cache key covers because build.sh is hashed. A caller
+        # that sets SLAGWORKS_APT_MIRROR here must add it to the key.
+        SLAGWORKS_APT_BUILD_MIRROR: ${{ env.APT_BUILD_MIRROR }}
         SLAGWORKS_CACHE_DIR: ${{ github.workspace }}/phase-a-cache
         SLAGWORKS_RECOVERY_AUTHORIZED_KEYS: ${{ github.workspace }}/recovery_authorized_keys
       run: bash scripts/image-build/build.sh
