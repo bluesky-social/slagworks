@@ -98,8 +98,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-26.04
-    # A cache hit takes about a minute; an uncached build 8 to 10.
-    timeout-minutes: 30
+    # A healthy run of this job takes about 6 minutes uncached, 2 on a cache hit.
+    # A runner that needs longer is degraded (2026-12: 26 minutes into a
+    # 1-minute install step), so fail fast and re-run rather than wait.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

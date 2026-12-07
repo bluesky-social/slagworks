@@ -66,8 +66,10 @@ jobs:
   # ───────────────────────────────────────────────────────────────
   image:
     runs-on: ubuntu-26.04
-    # Uncached builds run 8-10 min; one took 28 (2026-06-17).
-    timeout-minutes: 30
+    # A healthy run of this job takes about 6 minutes uncached, 2 on a cache hit.
+    # A runner that needs longer is degraded (2026-12: 26 minutes into a
+    # 1-minute install step), so fail fast and re-run rather than wait.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
