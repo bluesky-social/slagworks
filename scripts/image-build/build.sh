@@ -132,6 +132,14 @@ done
 # include network-down, where a fetch would deadlock. The deployed-OS
 # authorized_keys for operator login is a separate lifecycle
 # (model.SSHKey and the agent's writeSSHKeys() at deploy time).
+#
+# Changing the keys alone does not change a published image. The release
+# pipeline names images by commit and builds one only for a commit whose image
+# inputs (this directory, assets/initramfs, build-images.yaml) changed, so a
+# re-run for an already published commit keeps the old keys. To rotate them,
+# update the keys variable, then release a commit that touches the image
+# inputs. The fingerprints printed by the verify step below show which keys an
+# image carries.
 
 RECOVERY_AUTHKEYS_SRC="${SLAGWORKS_RECOVERY_AUTHORIZED_KEYS:-}"
 if [[ -z "$RECOVERY_AUTHKEYS_SRC" || ! -f "$RECOVERY_AUTHKEYS_SRC" ]]; then
@@ -837,6 +845,9 @@ fi
 echo "    /scripts/slagworks matches assets/initramfs/scripts/slagworks"
 echo "    overlay.ko present in initrd"
 echo "    recovery_authorized_keys present and matches"
+if command -v ssh-keygen >/dev/null 2>&1; then
+    ssh-keygen -lf "$shipped_authkeys" 2>/dev/null | sed 's/^/      /' || true
+fi
 echo "    root.squashfs sources.list names $APT_MIRROR_BASE only; no apt indexes shipped"
 
 #####################################################################
