@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/bluesky-social/slagworks/compare/v0.7.2...v0.7.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** update redis:8-alpine docker digest to 87c6160 ([#206](https://github.com/bluesky-social/slagworks/issues/206)) ([53d1996](https://github.com/bluesky-social/slagworks/commit/53d1996d154acf8f4cec78ef15beb8520200ca7b))
+
 ## [0.7.2](https://github.com/bluesky-social/slagworks/compare/v0.7.1...v0.7.2) (2026-12-08)
 
 
