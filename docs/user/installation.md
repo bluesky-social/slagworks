@@ -125,9 +125,21 @@ lasts. The helper (`deploy/upgrade/slagworks-upgrade`, shipped in the
 1. validates both arguments;
 2. exits early if `slagworksd version` already reports that SHA;
 3. installs `slagworks` and `slagworks-agent` at exactly that package
-   version with `apt-get install --allow-downgrades`, inside a transient
-   `systemd-run` unit so the transaction survives the service restart the
-   post-install script performs.
+   version, inside a transient `systemd-run` unit so the transaction
+   survives the service restart the post-install script performs. The
+   unit runs `apt-get update`, downloads the two packages, then installs
+   them from apt's cache with
+   `apt-get install --allow-downgrades --no-download`.
+
+The update and the download each run under a time limit, 120 and 300
+seconds. An `apt-get update` whose sources stall can otherwise leave apt
+waiting forever, and the worker waits on the helper. A step that reaches
+its limit is stopped before anything is unpacked: the helper exits 75
+(update) or 76 (download), the worker logs
+`auto-upgrade failed; will retry after cooldown` with the helper's
+explanation, and the next retry starts over. The install itself has no
+limit. apt's own output from every attempt is in the journal:
+`journalctl -u slagworks-apt-upgrade-<first 12 characters of the SHA>`.
 
 The daemon and the agent therefore move together, and rolling global back
 rolls the workers back. For workers to follow it, global must run a

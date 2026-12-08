@@ -31,6 +31,19 @@
 # fine — the daemon we report to is gone too, and the new one sees
 # matching versions.
 #
+# The two steps that wait on the network, `apt-get update` and the
+# package download, each run under a time limit. apt has its own
+# per-connection timeouts, but an update whose sources stall can still
+# leave apt-get and every fetcher asleep waiting on each other, with
+# all connections closed; it never returns, and the site daemon, which
+# waits on this helper, never retries. Stopping apt in either step is
+# safe: nothing has been unpacked yet. The install itself has no limit
+# (dpkg must never be killed mid-transaction) and runs with
+# --no-download, so it cannot wait on the network.
+#
+# Exit status: 64, 65, 67 for bad arguments; 75 when `apt-get update`
+# hit its limit; 76 when the download did; otherwise apt's own status.
+#
 # Idempotent on re-runs of the same SHA: the version check
 # short-circuits before apt runs.
 set -euo pipefail
@@ -72,18 +85,85 @@ fi
 
 echo "slagworks-upgrade: ${SHA} -> slagworks ${DEB_VERSION} via apt"
 
+# Seconds. A healthy update takes a few seconds and the two packages
+# download in a few more. The download limit also covers the wait for
+# the dpkg lock (DPkg::Lock::Timeout below), which apt takes before it
+# downloads.
+readonly UPDATE_LIMIT=120
+readonly DOWNLOAD_LIMIT=300
+
+# What the transient unit runs: <update-limit> <download-limit>
+# <package=version>... Single-quoted on purpose: the arguments reach it
+# as positional parameters, never as script text.
+#
+# Write no braced variable in it. systemd replaces every dollar-brace
+# reference in a unit's command line with the unit's own environment
+# before bash runs, so one here would silently turn into an empty
+# string. A plain $name inside the script is left alone.
+#
 # --allow-downgrades: rolling global back re-advertises an older SHA,
 # whose deb version sorts lower — the fleet must follow it down, not
 # just up. DPkg::Lock::Timeout rides out unattended-upgrades holding
 # the lock instead of failing instantly.
-exec systemd-run --collect --wait \
-    --unit "slagworks-apt-upgrade-${SHA:0:12}" \
+# shellcheck disable=SC2016
+readonly UNIT_SCRIPT='
+set -euo pipefail
+update_limit=$1
+download_limit=$2
+shift 2
+
+# limited <seconds> <exit-status-at-limit> <command>...
+# Runs the command and stops it at the limit: TERM first, KILL ten
+# seconds later for one that ignores TERM.
+limited() {
+    local limit=$1 at_limit=$2 rc=0 start=$SECONDS
+    shift 2
+    timeout --kill-after=10 "$limit" "$@" || rc=$?
+    # timeout exits 124 when TERM ended the command. When it had to
+    # send KILL the status is 137, the same as a command something
+    # else killed, so that one also needs the limit to have passed.
+    if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ $((SECONDS - start)) -ge "$limit" ]; }; then
+        echo "slagworks-upgrade: stopped after $limit seconds: $*" >&2
+        exit "$at_limit"
+    fi
+    return "$rc"
+}
+
+limited "$update_limit" 75 apt-get -qq update
+limited "$download_limit" 76 apt-get install -y --allow-downgrades --download-only \
+    -o DPkg::Lock::Timeout=120 "$@"
+apt-get install -y --allow-downgrades --no-download \
+    -o DPkg::Lock::Timeout=120 "$@"
+'
+
+UNIT="slagworks-apt-upgrade-${SHA:0:12}"
+
+# Not exec: the status decides which explanation the daemon's log gets.
+# The unit's own output goes to the journal, not back here.
+rc=0
+systemd-run --collect --wait \
+    --unit "$UNIT" \
     --description "slagworks auto-upgrade to ${DEB_VERSION} (${SHA:0:12})" \
-    /bin/bash -c "
-        set -euo pipefail
-        apt-get -qq update
-        apt-get install -y --allow-downgrades \
-            -o DPkg::Lock::Timeout=120 \
-            slagworks=${DEB_VERSION} \
-            slagworks-agent=${DEB_VERSION}
-    "
+    /bin/bash -c "$UNIT_SCRIPT" slagworks-upgrade \
+    "$UPDATE_LIMIT" "$DOWNLOAD_LIMIT" \
+    "slagworks=${DEB_VERSION}" "slagworks-agent=${DEB_VERSION}" || rc=$?
+
+case "$rc" in
+    0) ;;
+    75)
+        echo "ERROR: 'apt-get update' did not finish in ${UPDATE_LIMIT}s and was stopped; no package was changed." >&2
+        echo "  It normally takes seconds. Run 'apt-get update' on this host to find the apt" >&2
+        echo "  source it cannot reach or download from; the attempt is in 'journalctl -u ${UNIT}'." >&2
+        ;;
+    76)
+        echo "ERROR: downloading slagworks ${DEB_VERSION} did not finish in ${DOWNLOAD_LIMIT}s and was stopped; no package was changed." >&2
+        echo "  That time includes up to 120s waiting for another apt or dpkg run to release its lock." >&2
+        echo "  Check that this host can download from the apt repository that carries the slagworks" >&2
+        echo "  packages; the attempt is in 'journalctl -u ${UNIT}'." >&2
+        ;;
+    *)
+        echo "ERROR: installing slagworks ${DEB_VERSION} failed with exit status ${rc}." >&2
+        echo "  apt's output is in the journal: 'journalctl -u ${UNIT}'." >&2
+        ;;
+esac
+exit "$rc"

@@ -38,6 +38,12 @@ func stubDir(t *testing.T) string {
 // stderr and exit code.
 func runHelper(t *testing.T, stubs string, args ...string) (stderr string, exitCode int) {
 	t.Helper()
+	return runHelperEnv(t, stubs, nil, args...)
+}
+
+// runHelperEnv is runHelper with extra environment for the stubs.
+func runHelperEnv(t *testing.T, stubs string, env []string, args ...string) (stderr string, exitCode int) {
+	t.Helper()
 	script, err := filepath.Abs("slagworks-upgrade")
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +52,7 @@ func runHelper(t *testing.T, stubs string, args ...string) (stderr string, exitC
 	cmd.Env = append(os.Environ(),
 		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_DIR="+stubs)
+	cmd.Env = append(cmd.Env, env...)
 	var errBuf strings.Builder
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
@@ -102,7 +109,8 @@ func TestHelper_RejectsBadArguments(t *testing.T) {
 
 // TestHelper_PinsPackageVersionWithoutFetching: valid arguments go
 // straight to an exact-pin apt install of both packages at the given
-// version, with no HTTP lookup of the version.
+// version, with no HTTP lookup of the version. The unit gets the two
+// time limits and the two pins as arguments, in that order.
 func TestHelper_PinsPackageVersionWithoutFetching(t *testing.T) {
 	for _, version := range []string{"0.3.0", validVersion} {
 		t.Run(version, func(t *testing.T) {
@@ -122,11 +130,18 @@ func TestHelper_PinsPackageVersionWithoutFetching(t *testing.T) {
 			for _, want := range []string{
 				"--wait",
 				"slagworks-apt-upgrade-" + validSHA[:12],
-				"slagworks=" + version + " ",
-				"slagworks-agent=" + version + "\n",
+				"\nslagworks-upgrade\n120\n300\nslagworks=" + version + "\nslagworks-agent=" + version + "\n",
 			} {
 				if !strings.Contains(args, want) {
 					t.Errorf("systemd-run argv missing %q:\n%s", want, args)
+				}
+			}
+			// systemd expands ${NAME} (and unescapes $$) in a unit's
+			// command line before bash sees the script, so either one
+			// in the argv changes what runs.
+			for _, bad := range []string{"${", "$$"} {
+				if strings.Contains(args, bad) {
+					t.Errorf("systemd-run argv contains %q, which systemd rewrites before the unit runs:\n%s", bad, args)
 				}
 			}
 		})
