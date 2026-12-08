@@ -28,6 +28,13 @@ const testLimit = "2"
 // each call to apt-get.calls and each call it finished to apt-get.done;
 // STUB_APT ("hang update", "deaf download", "slow install", "fail
 // update", ...) picks one step to misbehave.
+//
+// The "deaf" stand-in execs its sleep so the step is a single process
+// that ignores TERM. Implementations of timeout(1) differ past that
+// point: GNU sends KILL to the whole process group, uutils 0.10 only to
+// its child. In the real unit systemd kills whatever the script leaves
+// behind when it exits; here a surviving grandchild would hold the
+// helper's stderr open and stall the test.
 func unitStubDir(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("timeout"); err != nil {
@@ -53,7 +60,7 @@ case " $* " in
 esac
 case "${STUB_APT:-}" in
     "hang $step") sleep 60 ;;
-    "deaf $step") trap '' TERM; sleep 60 ;;
+    "deaf $step") trap '' TERM; exec sleep 60 ;;
     "slow $step") sleep 5 ;;
     "fail $step") echo "E: stand-in failure" >&2; exit 100 ;;
 esac
