@@ -98,8 +98,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-26.04
-    # A cache hit takes about a minute; an uncached build 8 to 10.
-    timeout-minutes: 30
+    # A healthy run of this job takes about 6 minutes uncached, 2 on a cache hit.
+    # One that needs longer is stuck on a slow download (see "Pick the build
+    # mirror" in the boot-image action), and waiting does not finish it.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,6 +169,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+
+      # apt hangs on the Azure mirror's slow nodes; see the boot-image action.
+      - name: Take the Azure mirror out of the runner's apt sources
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+            cat /etc/apt/apt-mirrors.txt
+          fi
 
       - name: Install the harness's host tools
         # qemu + OVMF for the VMs, ipxe-qemu for the NIC option ROM BIOS
