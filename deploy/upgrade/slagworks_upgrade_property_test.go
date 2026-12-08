@@ -168,7 +168,7 @@ func TestHelper_Property_ArgumentGate(t *testing.T) {
 			rt.Fatalf("the helper refused valid arguments %q: exit %d, stderr:\n%s", args, code, stderr)
 		}
 		got := string(raw)
-		for _, wantArg := range []string{"--wait", "slagworks=" + args[1] + " ", "slagworks-agent=" + args[1] + "\n"} {
+		for _, wantArg := range []string{"--wait", "\nslagworks=" + args[1] + "\n", "\nslagworks-agent=" + args[1] + "\n"} {
 			if !strings.Contains(got, wantArg) {
 				rt.Fatalf("systemd-run argv for %q is missing %q:\n%s", args, wantArg, got)
 			}
