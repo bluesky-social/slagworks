@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/bluesky-social/slagworks/compare/v0.7.1...v0.7.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **upgrade:** stop a hung apt update or download instead of waiting forever ([#204](https://github.com/bluesky-social/slagworks/issues/204)) ([9a3c350](https://github.com/bluesky-social/slagworks/commit/9a3c35068c5817ffdef478bdc83883c8a6c05ace))
+
 ## [0.7.1](https://github.com/bluesky-social/slagworks/compare/v0.7.0...v0.7.1) (2026-12-07)
 
 
