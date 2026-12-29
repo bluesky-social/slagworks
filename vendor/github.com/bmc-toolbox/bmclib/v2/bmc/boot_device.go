@@ -9,8 +9,10 @@ import (
 	"github.com/pkg/errors"
 )
 
+// BootDeviceType identifies a device a host can boot from.
 type BootDeviceType string
 
+// BootDeviceType values enumerate the supported boot devices.
 const (
 	BootDeviceTypeBIOS        BootDeviceType = "bios"
 	BootDeviceTypeCDROM       BootDeviceType = "cdrom"
@@ -24,6 +26,13 @@ const (
 	BootDeviceTypeUSB         BootDeviceType = "usb"
 	BootDeviceTypeUtil        BootDeviceType = "utilities"
 	BootDeviceUefiHTTP        BootDeviceType = "uefi_http"
+	// BootDeviceTypeUSBCDROM is the BMC's virtual (remote) CD/DVD, i.e. the device
+	// that virtual media ISOs are attached to. It maps to IPMI boot device selector
+	// 8 ("force boot from remote CD/DVD") and to the Supermicro Redfish
+	// BootSourceOverrideTarget "UsbCd". It is distinct from BootDeviceTypeCDROM
+	// (selector 5 / Redfish "Cd"), which some BMCs resolve to the host's physical
+	// optical drive only.
+	BootDeviceTypeUSBCDROM BootDeviceType = "usb_cdrom"
 )
 
 // BootDeviceSetter sets the next boot device for a machine
@@ -48,6 +57,7 @@ type bootOverrideProvider struct {
 	bootOverrideGetter BootDeviceOverrideGetter
 }
 
+// BootDeviceOverride describes a one-time or persistent boot device override.
 type BootDeviceOverride struct {
 	IsPersistent bool
 	IsEFIBoot    bool
@@ -73,8 +83,8 @@ func setBootDevice(ctx context.Context, timeout time.Duration, bootDevice string
 		default:
 			metadataLocal.ProvidersAttempted = append(metadataLocal.ProvidersAttempted, elem.name)
 			ctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
 			ok, setErr := elem.bootDeviceSetter.BootDeviceSet(ctx, bootDevice, setPersistent, efiBoot)
+			cancel()
 			if setErr != nil {
 				err = multierror.Append(err, errors.WithMessagef(setErr, "provider: %v", elem.name))
 				metadataLocal.FailedProviderDetail[elem.name] = setErr.Error()

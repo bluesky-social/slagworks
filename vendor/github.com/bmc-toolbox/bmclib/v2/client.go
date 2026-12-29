@@ -13,24 +13,28 @@ import (
 	"time"
 
 	"dario.cat/mergo"
-	"github.com/bmc-toolbox/bmclib/v2/bmc"
-	"github.com/bmc-toolbox/bmclib/v2/constants"
-	"github.com/bmc-toolbox/bmclib/v2/internal/httpclient"
-	"github.com/bmc-toolbox/bmclib/v2/providers/asrockrack"
-	"github.com/bmc-toolbox/bmclib/v2/providers/dell"
-	"github.com/bmc-toolbox/bmclib/v2/providers/homeassistant"
-	"github.com/bmc-toolbox/bmclib/v2/providers/intelamt"
-	"github.com/bmc-toolbox/bmclib/v2/providers/ipmitool"
-	"github.com/bmc-toolbox/bmclib/v2/providers/openbmc"
-	"github.com/bmc-toolbox/bmclib/v2/providers/redfish"
-	"github.com/bmc-toolbox/bmclib/v2/providers/rpc"
-	"github.com/bmc-toolbox/bmclib/v2/providers/supermicro"
 	"github.com/bmc-toolbox/common"
 	"github.com/go-logr/logr"
 	"github.com/jacobweinstock/registrar"
 	"go.opentelemetry.io/otel/attribute"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/bmc-toolbox/bmclib/v2/bmc"
+	"github.com/bmc-toolbox/bmclib/v2/constants"
+	"github.com/bmc-toolbox/bmclib/v2/internal/httpclient"
+	"github.com/bmc-toolbox/bmclib/v2/providers/asrockrack"
+	"github.com/bmc-toolbox/bmclib/v2/providers/compal"
+	"github.com/bmc-toolbox/bmclib/v2/providers/dell"
+	"github.com/bmc-toolbox/bmclib/v2/providers/homeassistant"
+	"github.com/bmc-toolbox/bmclib/v2/providers/intelamt"
+	"github.com/bmc-toolbox/bmclib/v2/providers/ipmi"
+	"github.com/bmc-toolbox/bmclib/v2/providers/ipmitool"
+	"github.com/bmc-toolbox/bmclib/v2/providers/lenovo"
+	"github.com/bmc-toolbox/bmclib/v2/providers/openbmc"
+	"github.com/bmc-toolbox/bmclib/v2/providers/redfish"
+	"github.com/bmc-toolbox/bmclib/v2/providers/rpc"
+	"github.com/bmc-toolbox/bmclib/v2/providers/supermicro"
 )
 
 const (
@@ -53,6 +57,7 @@ type Client struct {
 	oneTimeRegistry        *registrar.Registry
 	oneTimeRegistryEnabled bool
 	providerConfig         providerConfig
+	providers              []string
 	traceprovider          oteltrace.TracerProvider
 }
 
@@ -65,11 +70,14 @@ type Auth struct {
 
 // providerConfig contains per provider specific configuration.
 type providerConfig struct {
+	ipmi          ipmi.Config
 	ipmitool      ipmitool.Config
 	asrock        asrockrack.Config
 	gofish        redfish.Config
 	intelamt      intelamt.Config
 	dell          dell.Config
+	lenovo        lenovo.Config
+	compal        compal.Config
 	supermicro    supermicro.Config
 	rpc           rpc.Provider
 	openbmc       openbmc.Config
@@ -86,6 +94,9 @@ func NewClient(host, user, pass string, opts ...Option) *Client {
 		httpClient:             httpclient.Build(),
 		traceprovider:          tracenoop.NewTracerProvider(),
 		providerConfig: providerConfig{
+			ipmi: ipmi.Config{
+				Port: "623",
+			},
 			ipmitool: ipmitool.Config{
 				Port: "623",
 			},
@@ -101,6 +112,14 @@ func NewClient(host, user, pass string, opts ...Option) *Client {
 				Port:       16992,
 			},
 			dell: dell.Config{
+				Port:                  "443",
+				VersionsNotCompatible: []string{},
+			},
+			lenovo: lenovo.Config{
+				Port:                  "443",
+				VersionsNotCompatible: []string{},
+			},
+			compal: compal.Config{
 				Port:                  "443",
 				VersionsNotCompatible: []string{},
 			},
@@ -180,8 +199,26 @@ func (c *Client) registerRPCProvider() error {
 	return nil
 }
 
-// register ipmitool provider
+// register ipmi provider (pure-go, go-ipmi based)
 func (c *Client) registerIPMIProvider() error {
+	ipmiOpts := []ipmi.Option{
+		ipmi.WithLogger(c.Logger),
+		ipmi.WithPort(c.providerConfig.ipmi.Port),
+		ipmi.WithCipherSuite(c.providerConfig.ipmi.CipherSuite),
+	}
+
+	driverIpmi, err := ipmi.New(c.Auth.Host, c.Auth.User, c.Auth.Pass, ipmiOpts...)
+	if err != nil {
+		return err
+	}
+
+	c.Registry.Register(ipmi.ProviderName, ipmi.ProviderProtocol, ipmi.Features, nil, driverIpmi)
+
+	return nil
+}
+
+// register ipmitool provider (ipmitool binary based)
+func (c *Client) registerIpmitoolProvider() error {
 	ipmiOpts := []ipmitool.Option{
 		ipmitool.WithLogger(c.Logger),
 		ipmitool.WithPort(c.providerConfig.ipmitool.Port),
@@ -201,18 +238,18 @@ func (c *Client) registerIPMIProvider() error {
 
 // register ASRR vendorapi provider
 func (c *Client) registerASRRProvider() {
-	asrHttpClient := *c.httpClient
-	asrHttpClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
-	driverAsrockrack := asrockrack.NewWithOptions(c.Auth.Host+":"+c.providerConfig.asrock.Port, c.Auth.User, c.Auth.Pass, c.Logger, asrockrack.WithHTTPClient(&asrHttpClient))
+	asrHTTPClient := *c.httpClient
+	asrHTTPClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
+	driverAsrockrack := asrockrack.NewWithOptions(c.Auth.Host+":"+c.providerConfig.asrock.Port, c.Auth.User, c.Auth.Pass, c.Logger, asrockrack.WithHTTPClient(&asrHTTPClient))
 	c.Registry.Register(asrockrack.ProviderName, asrockrack.ProviderProtocol, asrockrack.Features, nil, driverAsrockrack)
 }
 
 // register gofish provider
 func (c *Client) registerGofishProvider() {
-	gfHttpClient := *c.httpClient
-	gfHttpClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
+	gfHTTPClient := *c.httpClient
+	gfHTTPClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
 	gofishOpts := []redfish.Option{
-		redfish.WithHttpClient(&gfHttpClient),
+		redfish.WithHttpClient(&gfHTTPClient),
 		redfish.WithVersionsNotCompatible(c.providerConfig.gofish.VersionsNotCompatible),
 		redfish.WithUseBasicAuth(c.providerConfig.gofish.UseBasicAuth),
 		redfish.WithPort(c.providerConfig.gofish.Port),
@@ -226,7 +263,6 @@ func (c *Client) registerGofishProvider() {
 
 // register Intel AMT provider
 func (c *Client) registerIntelAMTProvider() {
-
 	iamtOpts := []intelamt.Option{
 		intelamt.WithLogger(c.Logger),
 		intelamt.WithHostScheme(c.providerConfig.intelamt.HostScheme),
@@ -238,10 +274,9 @@ func (c *Client) registerIntelAMTProvider() {
 
 // register Dell gofish provider
 func (c *Client) registerDellProvider() {
-	dellGofishHttpClient := *c.httpClient
-	//dellGofishHttpClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
+	dellGofishHTTPClient := *c.httpClient
 	dellGofishOpts := []dell.Option{
-		dell.WithHttpClient(&dellGofishHttpClient),
+		dell.WithHttpClient(&dellGofishHTTPClient),
 		dell.WithVersionsNotCompatible(c.providerConfig.dell.VersionsNotCompatible),
 		dell.WithUseBasicAuth(c.providerConfig.dell.UseBasicAuth),
 		dell.WithPort(c.providerConfig.dell.Port),
@@ -250,16 +285,46 @@ func (c *Client) registerDellProvider() {
 	c.Registry.Register(dell.ProviderName, redfish.ProviderProtocol, dell.Features, nil, driverGoFishDell)
 }
 
+// register Lenovo XCC gofish provider
+func (c *Client) registerLenovoProvider() {
+	lenovoHTTPClient := *c.httpClient
+	lenovoHTTPClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
+	lenovoOpts := []lenovo.Option{
+		lenovo.WithHTTPClient(&lenovoHTTPClient),
+		lenovo.WithVersionsNotCompatible(c.providerConfig.lenovo.VersionsNotCompatible),
+		lenovo.WithUseBasicAuth(c.providerConfig.lenovo.UseBasicAuth),
+		lenovo.WithPort(c.providerConfig.lenovo.Port),
+		lenovo.WithEtagMatchDisabled(c.providerConfig.lenovo.DisableEtagMatch),
+		lenovo.WithSystemName(c.providerConfig.lenovo.SystemName),
+	}
+	driverLenovo := lenovo.New(c.Auth.Host, c.Auth.User, c.Auth.Pass, c.Logger, lenovoOpts...)
+	c.Registry.Register(lenovo.ProviderName, lenovo.ProviderProtocol, lenovo.Features, nil, driverLenovo)
+}
+
+// register Compal gofish provider
+func (c *Client) registerCompalProvider() {
+	compalHTTPClient := *c.httpClient
+	compalHTTPClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
+	compalOpts := []compal.Option{
+		compal.WithHTTPClient(&compalHTTPClient),
+		compal.WithVersionsNotCompatible(c.providerConfig.compal.VersionsNotCompatible),
+		compal.WithUseBasicAuth(c.providerConfig.compal.UseBasicAuth),
+		compal.WithPort(c.providerConfig.compal.Port),
+	}
+	driverCompal := compal.New(c.Auth.Host, c.Auth.User, c.Auth.Pass, c.Logger, compalOpts...)
+	c.Registry.Register(compal.ProviderName, compal.ProviderProtocol, compal.Features, nil, driverCompal)
+}
+
 // register supermicro vendorapi provider
 func (c *Client) registerSupermicroProvider() {
-	smcHttpClient := *c.httpClient
-	smcHttpClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
+	smcHTTPClient := *c.httpClient
+	smcHTTPClient.Transport = c.httpClient.Transport.(*http.Transport).Clone()
 	driverSupermicro := supermicro.NewClient(
 		c.Auth.Host,
 		c.Auth.User,
 		c.Auth.Pass,
 		c.Logger,
-		supermicro.WithHttpClient(&smcHttpClient),
+		supermicro.WithHttpClient(&smcHTTPClient),
 		supermicro.WithPort(c.providerConfig.supermicro.Port),
 	)
 
@@ -291,7 +356,6 @@ func (c *Client) registerProviders() {
 			return
 		}
 		c.Logger.Info("failed to register homeassistant provider, falling back to registering all other providers", "error", err.Error())
-
 	}
 
 	// register the rpc provider
@@ -306,16 +370,18 @@ func (c *Client) registerProviders() {
 		c.Logger.Info("failed to register rpc provider, falling back to registering all other providers", "error", err.Error())
 	}
 
-	if err := c.registerIPMIProvider(); err != nil {
-		c.Logger.Info("ipmitool provider not available", "error", err.Error())
+	if unknown := c.unknownProviders(); len(unknown) > 0 {
+		c.Logger.Info("One or more providers requested via WithProviders are not recognized and will be ignored", "unsupported", unknown, "valid", ProviderNames())
 	}
 
-	c.registerASRRProvider()
-	c.registerGofishProvider()
-	c.registerIntelAMTProvider()
-	c.registerDellProvider()
-	c.registerSupermicroProvider()
-	c.registerOpenBMCProvider()
+	for _, p := range defaultProviderList {
+		if !c.providerAllowed(p.name) {
+			continue
+		}
+		if err := p.register(c); err != nil {
+			c.Logger.Info(p.name+" provider not available", "error", err.Error())
+		}
+	}
 }
 
 // GetMetadata returns the metadata that is populated after each BMC function/method call
@@ -328,7 +394,7 @@ func (c *Client) GetMetadata() bmc.Metadata {
 
 // setMetadata wraps setting metadata with a mutex for cases where users are
 // making calls to multiple *Client.X functions/methods across goroutines
-func (c *Client) setMetadata(metadata bmc.Metadata) {
+func (c *Client) setMetadata(metadata bmc.Metadata) { //nolint:gocritic // metadata is passed by value; the deferred caller relies on value-copy semantics
 	// a mutex is created with the NewClient func, in the case
 	// where a user doesn't call NewClient we handle by checking if
 	// the mutex is nil
@@ -349,7 +415,8 @@ func (c *Client) registry() *registrar.Registry {
 	return c.Registry
 }
 
-func (c *Client) RegisterSpanAttributes(m bmc.Metadata, span oteltrace.Span) {
+// RegisterSpanAttributes sets host and provider metadata as attributes on the given trace span.
+func (c *Client) RegisterSpanAttributes(m bmc.Metadata, span oteltrace.Span) { //nolint:gocritic // metadata is passed by value to match the bmc.Metadata API
 	span.SetAttributes(attribute.String("host", c.Auth.Host))
 
 	span.SetAttributes(attribute.String("successful-provider", m.SuccessfulProvider))
@@ -403,7 +470,6 @@ func (c *Client) Open(ctx context.Context) error {
 
 // Close pass through to library function
 func (c *Client) Close(ctx context.Context) (err error) {
-
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "Close")
 	defer span.End()
 
@@ -440,6 +506,21 @@ func (c *Client) GetPowerState(ctx context.Context) (state string, err error) {
 	defer span.End()
 
 	state, metadata, err := bmc.GetPowerStateFromInterfaces(ctx, c.perProviderTimeout(ctx), c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return state, err
+}
+
+// GetNormalizedPowerState returns the power state of the machine normalized
+// with bmc.ParsePowerState. Providers whose raw state is not recognized count
+// as failed, so the next provider is tried; the raw values are recorded in the
+// metadata FailedProviderDetail. Use GetPowerState to get the raw value.
+func (c *Client) GetNormalizedPowerState(ctx context.Context) (state bmc.PowerState, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetNormalizedPowerState")
+	defer span.End()
+
+	state, metadata, err := bmc.GetNormalizedPowerStateFromInterfaces(ctx, c.perProviderTimeout(ctx), c.registry().GetDriverInterfaces())
 	c.setMetadata(metadata)
 	metadata.RegisterSpanAttributes(c.Auth.Host, span)
 
@@ -533,11 +614,59 @@ func (c *Client) SetBootDevice(ctx context.Context, bootDevice string, setPersis
 // server. Specifically, the method ejects any currently attached virtual media, and then if
 // mediaURL isn't empty, attaches a virtual media device of type kind whose contents are
 // streamed from the indicated URL.
-func (c *Client) SetVirtualMedia(ctx context.Context, kind string, mediaURL string) (ok bool, err error) {
+func (c *Client) SetVirtualMedia(ctx context.Context, kind, mediaURL string) (ok bool, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetVirtualMedia")
 	defer span.End()
 
 	ok, metadata, err := bmc.SetVirtualMediaFromInterfaces(ctx, kind, mediaURL, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return ok, err
+}
+
+// EjectVirtualMedia ejects the virtual media of type kind from every slot that has it attached.
+func (c *Client) EjectVirtualMedia(ctx context.Context, kind string) (ok bool, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "EjectVirtualMedia")
+	defer span.End()
+
+	ok, metadata, err := bmc.EjectVirtualMediaFromInterfaces(ctx, kind, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return ok, err
+}
+
+// SetHTTPBootURI sets the URI UEFI HTTP Boot fetches its boot image from.
+func (c *Client) SetHTTPBootURI(ctx context.Context, uri string) (ok bool, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetHTTPBootURI")
+	defer span.End()
+
+	ok, metadata, err := bmc.SetHTTPBootURIFromInterfaces(ctx, uri, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return ok, err
+}
+
+// SetNetworkBootEnabled enables/disables UEFI HTTP Boot and/or legacy PXE boot capability.
+func (c *Client) SetNetworkBootEnabled(ctx context.Context, httpEnabled, pxeEnabled *bool) (ok bool, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetNetworkBootEnabled")
+	defer span.End()
+
+	ok, metadata, err := bmc.SetNetworkBootEnabledFromInterfaces(ctx, httpEnabled, pxeEnabled, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return ok, err
+}
+
+// SetHTTPBootTLSMode sets the TLS authentication mode UEFI HTTP Boot uses to connect to the HTTP boot server.
+func (c *Client) SetHTTPBootTLSMode(ctx context.Context, mode bmc.HTTPBootTLSMode) (ok bool, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetHTTPBootTLSMode")
+	defer span.End()
+
+	ok, metadata, err := bmc.SetHTTPBootTLSModeFromInterfaces(ctx, mode, c.registry().GetDriverInterfaces())
 	c.setMetadata(metadata)
 	metadata.RegisterSpanAttributes(c.Auth.Host, span)
 
@@ -575,6 +704,7 @@ func (c *Client) Inventory(ctx context.Context) (device *common.Device, err erro
 	return device, err
 }
 
+// GetBiosConfiguration returns the BIOS configuration of the host as a map of setting names to values.
 func (c *Client) GetBiosConfiguration(ctx context.Context) (biosConfig map[string]string, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetBiosConfiguration")
 	defer span.End()
@@ -586,6 +716,7 @@ func (c *Client) GetBiosConfiguration(ctx context.Context) (biosConfig map[strin
 	return biosConfig, err
 }
 
+// SetBiosConfiguration applies the given BIOS configuration on the host.
 func (c *Client) SetBiosConfiguration(ctx context.Context, biosConfig map[string]string) (err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetBiosConfiguration")
 	defer span.End()
@@ -597,6 +728,7 @@ func (c *Client) SetBiosConfiguration(ctx context.Context, biosConfig map[string
 	return err
 }
 
+// SetBiosConfigurationFromFile applies the BIOS configuration from the given config file contents on the host.
 func (c *Client) SetBiosConfigurationFromFile(ctx context.Context, cfg string) (err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetBiosConfigurationFromFile")
 	defer span.End()
@@ -608,6 +740,7 @@ func (c *Client) SetBiosConfigurationFromFile(ctx context.Context, cfg string) (
 	return err
 }
 
+// ResetBiosConfiguration resets the host's BIOS configuration to its defaults.
 func (c *Client) ResetBiosConfiguration(ctx context.Context) (err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "ResetBiosConfiguration")
 	defer span.End()
@@ -619,8 +752,246 @@ func (c *Client) ResetBiosConfiguration(ctx context.Context) (err error) {
 	return err
 }
 
+// GetSecureBoot returns whether UEFI Secure Boot is currently enabled.
+func (c *Client) GetSecureBoot(ctx context.Context) (enabled bool, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetSecureBoot")
+	defer span.End()
+
+	enabled, metadata, err := bmc.GetSecureBootStateFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return enabled, err
+}
+
+// SetSecureBoot enables or disables UEFI Secure Boot.
+func (c *Client) SetSecureBoot(ctx context.Context, enable bool) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetSecureBoot")
+	defer span.End()
+
+	metadata, err := bmc.SetSecureBootFromInterfaces(ctx, c.registry().GetDriverInterfaces(), enable)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// ResetSecureBootKeys resets the UEFI Secure Boot key databases.
+func (c *Client) ResetSecureBootKeys(ctx context.Context, resetType bmc.ResetSecureBootKeysType) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "ResetSecureBootKeys")
+	defer span.End()
+
+	metadata, err := bmc.ResetSecureBootKeysFromInterfaces(ctx, c.registry().GetDriverInterfaces(), resetType)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// ResetSecureBootDatabaseKeys resets a single UEFI Secure Boot key database,
+// leaving every other database - including PK - untouched.
+func (c *Client) ResetSecureBootDatabaseKeys(ctx context.Context, database bmc.SecureBootDatabase, resetType bmc.ResetSecureBootDatabaseKeysType) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "ResetSecureBootDatabaseKeys")
+	defer span.End()
+
+	metadata, err := bmc.ResetSecureBootDatabaseKeysFromInterfaces(ctx, c.registry().GetDriverInterfaces(), database, resetType)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// ImportSecureBootCertificate enrolls a PEM-encoded certificate into a single
+// UEFI Secure Boot key database without disturbing any certificate already present.
+func (c *Client) ImportSecureBootCertificate(ctx context.Context, database bmc.SecureBootDatabase, certificatePEM string) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "ImportSecureBootCertificate")
+	defer span.End()
+
+	metadata, err := bmc.ImportSecureBootCertificateFromInterfaces(ctx, c.registry().GetDriverInterfaces(), database, certificatePEM)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// AllowCustomSecureBootKeys enables or disables the platform's out-of-band acceptance
+// of custom UEFI Secure Boot keys. rebootRequired reports that the change is staged and
+// takes effect only after a power cycle.
+func (c *Client) AllowCustomSecureBootKeys(ctx context.Context, enable bool) (rebootRequired bool, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "AllowCustomSecureBootKeys")
+	defer span.End()
+
+	rebootRequired, metadata, err := bmc.AllowCustomSecureBootKeysFromInterfaces(ctx, c.registry().GetDriverInterfaces(), enable)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return rebootRequired, err
+}
+
+// GetChassisPowerMetrics returns the chassis power readings and the configured power cap.
+func (c *Client) GetChassisPowerMetrics(ctx context.Context) (metrics bmc.ChassisPowerMetrics, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetChassisPowerMetrics")
+	defer span.End()
+
+	metrics, metadata, err := bmc.GetChassisPowerMetricsFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return metrics, err
+}
+
+// SetChassisPowerCap sets the chassis power cap in watts. A nil limitWatts clears the cap.
+func (c *Client) SetChassisPowerCap(ctx context.Context, limitWatts *float64) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetChassisPowerCap")
+	defer span.End()
+
+	metadata, err := bmc.SetChassisPowerCapFromInterfaces(ctx, c.registry().GetDriverInterfaces(), limitWatts)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// GetChassisFanSpeeds returns the chassis fan readings.
+func (c *Client) GetChassisFanSpeeds(ctx context.Context) (fans []bmc.ChassisFan, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetChassisFanSpeeds")
+	defer span.End()
+
+	fans, metadata, err := bmc.GetChassisFanSpeedsFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return fans, err
+}
+
+// GetChassisTemperatures returns the chassis temperature sensor readings.
+func (c *Client) GetChassisTemperatures(ctx context.Context) (temperatures []bmc.ChassisTemperature, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetChassisTemperatures")
+	defer span.End()
+
+	temperatures, metadata, err := bmc.GetChassisTemperaturesFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return temperatures, err
+}
+
+// GetManagerHTTPSCertificates returns the certificates installed for the manager HTTPS endpoint.
+func (c *Client) GetManagerHTTPSCertificates(ctx context.Context) (certificates []bmc.Certificate, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetManagerHTTPSCertificates")
+	defer span.End()
+
+	certificates, metadata, err := bmc.GetManagerHTTPSCertificatesFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return certificates, err
+}
+
+// GenerateManagerHTTPSCSR generates a certificate signing request for the manager HTTPS endpoint
+// and returns it PEM-encoded; the BMC keeps the private key.
+func (c *Client) GenerateManagerHTTPSCSR(ctx context.Context, req *bmc.CSRRequest) (csrPEM string, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GenerateManagerHTTPSCSR")
+	defer span.End()
+
+	csrPEM, metadata, err := bmc.GenerateManagerHTTPSCSRFromInterfaces(ctx, req, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return csrPEM, err
+}
+
+// ReplaceManagerHTTPSCertificate replaces the certificate installed for the manager HTTPS endpoint
+// with the given PEM-encoded certificate.
+func (c *Client) ReplaceManagerHTTPSCertificate(ctx context.Context, certificatePEM string) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "ReplaceManagerHTTPSCertificate")
+	defer span.End()
+
+	metadata, err := bmc.ReplaceManagerHTTPSCertificateFromInterfaces(ctx, certificatePEM, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// GetTasks returns the BMC task collection (TaskService/Tasks).
+func (c *Client) GetTasks(ctx context.Context) (tasks []bmc.Task, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetTasks")
+	defer span.End()
+
+	tasks, metadata, err := bmc.GetTasksFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return tasks, err
+}
+
+// GetJobs returns the BMC job collection (JobService/Jobs).
+func (c *Client) GetJobs(ctx context.Context) (jobs []bmc.Job, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetJobs")
+	defer span.End()
+
+	jobs, metadata, err := bmc.GetJobsFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return jobs, err
+}
+
+// GetManagerEthernetInterfaces returns the manager (BMC) ethernet interfaces: MAC, addresses,
+// VLAN and link state.
+func (c *Client) GetManagerEthernetInterfaces(ctx context.Context) (interfaces []bmc.ManagerEthernetInterface, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetManagerEthernetInterfaces")
+	defer span.End()
+
+	interfaces, metadata, err := bmc.GetManagerEthernetInterfacesFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return interfaces, err
+}
+
+// GetManagerNetworkProtocol returns the manager network protocol resource: the BMC host name and
+// the management services it reports, with their enabled state and port.
+func (c *Client) GetManagerNetworkProtocol(ctx context.Context) (protocol *bmc.ManagerNetworkProtocol, err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "GetManagerNetworkProtocol")
+	defer span.End()
+
+	protocol, metadata, err := bmc.GetManagerNetworkProtocolFromInterfaces(ctx, c.registry().GetDriverInterfaces())
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return protocol, err
+}
+
+// SetManagerNetworkService enables or disables a management service of the BMC, e.g.
+// bmc.ServiceIPMI or bmc.ServiceSSH. A non-nil port also changes the service port.
+func (c *Client) SetManagerNetworkService(ctx context.Context, service bmc.ManagerNetworkServiceName, enabled bool, port *int) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetManagerNetworkService")
+	defer span.End()
+
+	metadata, err := bmc.SetManagerNetworkServiceFromInterfaces(ctx, c.registry().GetDriverInterfaces(), service, enabled, port)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
+// SetManagerNTPServers replaces the NTP server list of the BMC; an empty list clears it. It does
+// not enable the NTP service, see SetManagerNetworkService.
+func (c *Client) SetManagerNTPServers(ctx context.Context, servers []string) (err error) {
+	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "SetManagerNTPServers")
+	defer span.End()
+
+	metadata, err := bmc.SetManagerNTPServersFromInterfaces(ctx, c.registry().GetDriverInterfaces(), servers)
+	c.setMetadata(metadata)
+	metadata.RegisterSpanAttributes(c.Auth.Host, span)
+
+	return err
+}
+
 // FirmwareInstall pass through library function to upload firmware and install firmware
-func (c *Client) FirmwareInstall(ctx context.Context, component string, operationApplyTime string, forceInstall bool, reader io.Reader) (taskID string, err error) {
+func (c *Client) FirmwareInstall(ctx context.Context, component, operationApplyTime string, forceInstall bool, reader io.Reader) (taskID string, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "FirmwareInstall")
 	defer span.End()
 
@@ -631,9 +1002,9 @@ func (c *Client) FirmwareInstall(ctx context.Context, component string, operatio
 	return taskID, err
 }
 
-// Note: this interface is to be deprecated in favour of a more generic FirmwareTaskStatus.
-//
 // FirmwareInstallStatus pass through library function to check firmware install status
+//
+// Note: this interface is to be deprecated in favor of a more generic FirmwareTaskStatus.
 func (c *Client) FirmwareInstallStatus(ctx context.Context, installVersion, component, taskID string) (status string, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "FirmwareInstallStatus")
 	defer span.End()
@@ -643,10 +1014,9 @@ func (c *Client) FirmwareInstallStatus(ctx context.Context, installVersion, comp
 	metadata.RegisterSpanAttributes(c.Auth.Host, span)
 
 	return status, err
-
 }
 
-// PostCodeGetter pass through library function to return the BIOS/UEFI POST code
+// PostCode pass through library function to return the BIOS/UEFI POST code
 func (c *Client) PostCode(ctx context.Context) (status string, code int, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "PostCode")
 	defer span.End()
@@ -658,6 +1028,7 @@ func (c *Client) PostCode(ctx context.Context) (status string, code int, err err
 	return status, code, err
 }
 
+// Screenshot captures and returns a screenshot of the host's console along with its image file type.
 func (c *Client) Screenshot(ctx context.Context) (image []byte, fileType string, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "Screenshot")
 	defer span.End()
@@ -669,6 +1040,7 @@ func (c *Client) Screenshot(ctx context.Context) (image []byte, fileType string,
 	return image, fileType, err
 }
 
+// ClearSystemEventLog clears the host's System Event Log (SEL).
 func (c *Client) ClearSystemEventLog(ctx context.Context) (err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "ClearSystemEventLog")
 	defer span.End()
@@ -680,6 +1052,7 @@ func (c *Client) ClearSystemEventLog(ctx context.Context) (err error) {
 	return err
 }
 
+// MountFloppyImage mounts the given floppy image on the host.
 func (c *Client) MountFloppyImage(ctx context.Context, image io.Reader) (err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "MountFloppyImage")
 	defer span.End()
@@ -691,6 +1064,7 @@ func (c *Client) MountFloppyImage(ctx context.Context, image io.Reader) (err err
 	return err
 }
 
+// UnmountFloppyImage unmounts a previously mounted floppy image from the host.
 func (c *Client) UnmountFloppyImage(ctx context.Context) (err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "UnmountFloppyImage")
 	defer span.End()
@@ -750,6 +1124,7 @@ func (c *Client) FirmwareInstallUploaded(ctx context.Context, component, uploadV
 	return installTaskID, err
 }
 
+// FirmwareInstallUploadAndInitiate uploads the firmware from file and initiates its install, returning a task ID to track progress.
 func (c *Client) FirmwareInstallUploadAndInitiate(ctx context.Context, component string, file *os.File) (taskID string, err error) {
 	ctx, span := c.traceprovider.Tracer(pkgName).Start(ctx, "FirmwareInstallUploadAndInitiate")
 	defer span.End()

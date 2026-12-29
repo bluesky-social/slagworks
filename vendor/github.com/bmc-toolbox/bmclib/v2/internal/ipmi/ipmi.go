@@ -1,3 +1,4 @@
+// Package ipmi wraps the ipmitool command-line utility.
 package ipmi
 
 import (
@@ -26,18 +27,21 @@ type Ipmi struct {
 // Option for setting optional Ipmi values
 type Option func(*Ipmi)
 
+// WithIpmitoolPath sets the path to the ipmitool binary.
 func WithIpmitoolPath(path string) Option {
 	return func(i *Ipmi) {
 		i.ipmitool = path
 	}
 }
 
+// WithCipherSuite sets the IPMI cipher suite.
 func WithCipherSuite(cipherSuite string) Option {
 	return func(i *Ipmi) {
 		i.cipherSuite = cipherSuite
 	}
 }
 
+// WithLogger sets the logger used by the Ipmi instance.
 func WithLogger(log logr.Logger) Option {
 	return func(i *Ipmi) {
 		i.log = log
@@ -45,7 +49,7 @@ func WithLogger(log logr.Logger) Option {
 }
 
 // New returns a new ipmi instance
-func New(username string, password string, host string, opts ...Option) (ipmi *Ipmi, err error) {
+func New(username, password, host string, opts ...Option) (ipmi *Ipmi, err error) {
 	ipmi = &Ipmi{
 		Username: username,
 		Password: password,
@@ -73,7 +77,7 @@ func New(username string, password string, host string, opts ...Option) (ipmi *I
 
 func (i *Ipmi) run(ctx context.Context, command []string) (output string, err error) {
 	var out []byte
-	var ipmiCiphers = []string{"3", "17"}
+	ipmiCiphers := []string{"3", "17"}
 	ipmiArgs := []string{"-I", "lanplus", "-U", i.Username, "-E", "-N", "5"}
 
 	if strings.Contains(i.Host, ":") {
@@ -89,7 +93,9 @@ func (i *Ipmi) run(ctx context.Context, command []string) (output string, err er
 		ipmiCiphers = []string{i.cipherSuite}
 	}
 	for _, cipherString := range ipmiCiphers {
-		ipmiCmd := append(ipmiArgs, "-C", cipherString)
+		ipmiCmd := make([]string, 0, len(ipmiArgs)+2+len(command))
+		ipmiCmd = append(ipmiCmd, ipmiArgs...)
+		ipmiCmd = append(ipmiCmd, "-C", cipherString)
 		i.log.V(3).Info("ipmitool options", "opts", formatOptions(ipmiCmd))
 		ipmiCmd = append(ipmiCmd, command...)
 		cmd := exec.CommandContext(ctx, i.ipmitool, ipmiCmd...)
@@ -286,6 +292,11 @@ func (i *Ipmi) PxeOnceEfi(ctx context.Context) (status bool, err error) {
 
 // BootDeviceSet sets the next boot device with options
 func (i *Ipmi) BootDeviceSet(ctx context.Context, bootDevice string, setPersistent, efiBoot bool) (ok bool, err error) {
+	// "chassis bootdev" has no keyword for this selector, so set the boot flags directly.
+	if strings.EqualFold(bootDevice, "usb_cdrom") {
+		return i.bootFlagsSet(ctx, bootDeviceSelectorRemoteCDROM, setPersistent, efiBoot)
+	}
+
 	var atLeastOneOptionSelected bool
 	ipmiCmd := []string{"chassis", "bootdev", strings.ToLower(bootDevice)}
 	var opts []string
@@ -312,6 +323,37 @@ func (i *Ipmi) BootDeviceSet(ctx context.Context, bootDevice string, setPersiste
 		return true, err
 	}
 	return false, fmt.Errorf("%v: %v", err, output)
+}
+
+// bootDeviceSelectorRemoteCDROM is IPMI boot device selector 8, "force boot from remote CD/DVD".
+const bootDeviceSelectorRemoteCDROM byte = 0x08
+
+// bootFlagsRawCmd builds an ipmitool raw Set System Boot Options (NetFn 0x00, cmd 0x08)
+// command that writes the boot flags parameter (5) for the given boot device selector.
+// See IPMI v2.0 spec, table 28-14.
+func bootFlagsRawCmd(selector byte, setPersistent, efiBoot bool) []string {
+	flags := byte(0x80) // boot flags valid
+	if setPersistent {
+		flags |= 0x40
+	}
+	if efiBoot {
+		flags |= 0x20
+	}
+	return []string{
+		"raw", "0x00", "0x08", "0x05",
+		fmt.Sprintf("0x%02x", flags),
+		fmt.Sprintf("0x%02x", (selector&0x0f)<<2),
+		"0x00", "0x00", "0x00",
+	}
+}
+
+// bootFlagsSet sets the next boot device using a raw boot flags write.
+func (i *Ipmi) bootFlagsSet(ctx context.Context, selector byte, setPersistent, efiBoot bool) (ok bool, err error) {
+	output, err := i.run(ctx, bootFlagsRawCmd(selector, setPersistent, efiBoot))
+	if err != nil {
+		return false, fmt.Errorf("%v: %v", err, output)
+	}
+	return true, nil
 }
 
 // PxeOnceMbr makes the machine to boot via pxe once using MBR
@@ -431,6 +473,7 @@ func (i *Ipmi) GetSystemEventLogRaw(ctx context.Context) (eventlog string, err e
 	return output, nil
 }
 
+// DeactivateSOL deactivates any active SOL session, treating an already-deactivated payload as success.
 func (i *Ipmi) DeactivateSOL(ctx context.Context) (err error) {
 	out, err := i.run(ctx, []string{"sol", "deactivate"})
 	// Don't treat this as a failure (we just want to ensure there

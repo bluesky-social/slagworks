@@ -7,13 +7,14 @@ import (
 	bmclibErrs "github.com/bmc-toolbox/bmclib/v2/errors"
 
 	"github.com/pkg/errors"
-	redfish "github.com/stmcginnis/gofish/redfish"
+	"github.com/stmcginnis/gofish"
+	"github.com/stmcginnis/gofish/schemas"
 )
 
 // The methods here should be a thin wrapper so as to only guard the client from authentication failures.
 
 // AccountService gets the Redfish AccountService.d
-func (c *Client) AccountService() (*redfish.AccountService, error) {
+func (c *Client) AccountService() (*schemas.AccountService, error) {
 	if err := c.SessionActive(); err != nil {
 		return nil, errors.Wrap(bmclibErrs.ErrNotAuthenticated, err.Error())
 	}
@@ -22,7 +23,7 @@ func (c *Client) AccountService() (*redfish.AccountService, error) {
 }
 
 // UpdateService gets the update service instance.
-func (c *Client) UpdateService() (*redfish.UpdateService, error) {
+func (c *Client) UpdateService() (*schemas.UpdateService, error) {
 	if err := c.SessionActive(); err != nil {
 		return nil, errors.Wrap(bmclibErrs.ErrNotAuthenticated, err.Error())
 	}
@@ -30,9 +31,21 @@ func (c *Client) UpdateService() (*redfish.UpdateService, error) {
 	return c.client.Service.UpdateService()
 }
 
+// ServiceRoot returns the gofish service root ("/redfish/v1/"). It exposes the
+// service identity (Vendor, Product, RedfishVersion, ...) and resolves the
+// linked resource collections (Systems, Managers, UpdateService, ...) via
+// gofish, so callers need not model the service root or hard-code its URIs.
+func (c *Client) ServiceRoot() (*gofish.Service, error) {
+	if err := c.SessionActive(); err != nil {
+		return nil, errors.Wrap(bmclibErrs.ErrNotAuthenticated, err.Error())
+	}
+
+	return c.client.Service, nil
+}
+
 // System gets the system matching c.systemName or when c.systemName is not set
 // and there is only one system it returns that system.
-func (c *Client) System() (*redfish.ComputerSystem, error) {
+func (c *Client) System() (*schemas.ComputerSystem, error) {
 	if err := c.SessionActive(); err != nil {
 		return nil, err
 	}
@@ -40,6 +53,10 @@ func (c *Client) System() (*redfish.ComputerSystem, error) {
 	systems, err := c.client.Service.Systems()
 	if err != nil {
 		return nil, err
+	}
+
+	if c.systemSelector != nil {
+		return c.systemSelector(systems)
 	}
 
 	// If no system name is set and there is only one system, return it.
@@ -56,7 +73,7 @@ func (c *Client) System() (*redfish.ComputerSystem, error) {
 // to the system name if one is set in the client. If no system name is set
 // and there is only one manager it returns that manager. Otherwise it returns
 // an error.
-func (c *Client) Manager(ctx context.Context) (*redfish.Manager, error) {
+func (c *Client) Manager(ctx context.Context) (*schemas.Manager, error) {
 	if err := c.SessionActive(); err != nil {
 		return nil, errors.Wrap(bmclibErrs.ErrNotAuthenticated, err.Error())
 	}
@@ -86,7 +103,8 @@ func (c *Client) Manager(ctx context.Context) (*redfish.Manager, error) {
 	return nil, fmt.Errorf("no matching redfish manager found for system: %s", c.systemName)
 }
 
-func (c *Client) Managers(ctx context.Context) ([]*redfish.Manager, error) {
+// Managers returns the manager instances managed by this service.
+func (c *Client) Managers(ctx context.Context) ([]*schemas.Manager, error) {
 	if err := c.SessionActive(); err != nil {
 		return nil, errors.Wrap(bmclibErrs.ErrNotAuthenticated, err.Error())
 	}
@@ -95,7 +113,7 @@ func (c *Client) Managers(ctx context.Context) ([]*redfish.Manager, error) {
 }
 
 // Chassis gets the chassis instances managed by this service.
-func (c *Client) Chassis(ctx context.Context) ([]*redfish.Chassis, error) {
+func (c *Client) Chassis(ctx context.Context) ([]*schemas.Chassis, error) {
 	if err := c.SessionActive(); err != nil {
 		return nil, errors.Wrap(bmclibErrs.ErrNotAuthenticated, err.Error())
 	}
@@ -103,7 +121,7 @@ func (c *Client) Chassis(ctx context.Context) ([]*redfish.Chassis, error) {
 	return c.client.Service.Chassis()
 }
 
-func (c *Client) matchingSystem(systems []*redfish.ComputerSystem) (*redfish.ComputerSystem, error) {
+func (c *Client) matchingSystem(systems []*schemas.ComputerSystem) (*schemas.ComputerSystem, error) {
 	for _, s := range systems {
 		if s != nil && s.Name == c.systemName {
 			return s, nil

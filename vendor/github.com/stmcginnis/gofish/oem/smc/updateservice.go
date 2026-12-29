@@ -7,27 +7,30 @@ package smc
 import (
 	"encoding/json"
 	"errors"
+	"io"
 
-	"github.com/stmcginnis/gofish/common"
-	"github.com/stmcginnis/gofish/redfish"
+	"github.com/stmcginnis/gofish/schemas"
 )
 
 type SSLCert struct {
-	common.Entity
+	schemas.Entity
 
-	ValidFrom   string
+	// GoodThrough is the certificate expiration date.
 	GoodThrough string `json:"GoodTHRU"`
+	// ValidFrom is the certificate start date. It's misspelled as VaildFrom in the schema.
+	ValidFrom string `json:"VaildFrom"`
 
+	// uploadTarget is the URL to upload certificates to.
 	uploadTarget string
 }
 
-// UnmarshalJSON unmarshals a UpdateService object from the raw JSON.
+// UnmarshalJSON unmarshals a SSLCert object from the raw JSON.
 func (cert *SSLCert) UnmarshalJSON(b []byte) error {
 	type temp SSLCert
 	var t struct {
 		temp
 		Actions struct {
-			Upload common.ActionTarget `json:"#SmcSSLCert.Upload"`
+			Upload schemas.ActionTarget `json:"#SmcSSLCert.Upload"`
 		}
 	}
 
@@ -44,24 +47,30 @@ func (cert *SSLCert) UnmarshalJSON(b []byte) error {
 
 // GetSSLCert will get the SSLCert instance from the Redfish
 // service.
-func GetSSLCert(c common.Client, uri string) (*SSLCert, error) {
-	return common.GetObject[SSLCert](c, uri)
+func GetSSLCert(c schemas.Client, uri string) (*SSLCert, error) {
+	return schemas.GetObject[SSLCert](c, uri)
 }
 
-// Upload installs an SSL cert.
-// NOTE: This is probably not correct. The jsonschema reported by SMC does not
-// include any parameters for this action. That seems very unlikely, so expect
-// this to fail.
-func (cert *SSLCert) Upload() error {
+// Upload will update the SSL certificate on the BMC with the provided certificate and key.
+func (cert *SSLCert) Upload(certFile, keyFile io.Reader) error {
 	if cert.uploadTarget == "" {
 		return errors.New("upload is not supported by this system")
 	}
 
-	return cert.Post(cert.uploadTarget, nil)
+	payload := make(map[string]io.Reader)
+	payload["cert_file"] = certFile
+	payload["key_file"] = keyFile
+
+	resp, err := cert.GetClient().PostMultipart(cert.uploadTarget, payload)
+	if err != nil {
+		return err
+	}
+
+	return schemas.CleanupHTTPResponse(resp)
 }
 
 type IPMIConfig struct {
-	common.Entity
+	schemas.Entity
 
 	uploadTarget   string
 	downloadTarget string
@@ -73,8 +82,8 @@ func (ipmi *IPMIConfig) UnmarshalJSON(b []byte) error {
 	var t struct {
 		temp
 		Actions struct {
-			Upload   common.ActionTarget `json:"#SmcIPMIConfig.Upload"`
-			Download common.ActionTarget `json:"#SmcIPMIConfig.Download"`
+			Upload   schemas.ActionTarget `json:"#SmcIPMIConfig.Upload"`
+			Download schemas.ActionTarget `json:"#SmcIPMIConfig.Download"`
 		}
 	}
 
@@ -92,8 +101,8 @@ func (ipmi *IPMIConfig) UnmarshalJSON(b []byte) error {
 
 // GetIPMIConfig will get the IPMIConfig instance from the Redfish
 // service.
-func GetIPMIConfig(c common.Client, uri string) (*IPMIConfig, error) {
-	return common.GetObject[IPMIConfig](c, uri)
+func GetIPMIConfig(c schemas.Client, uri string) (*IPMIConfig, error) {
+	return schemas.GetObject[IPMIConfig](c, uri)
 }
 
 // Upload restores a saved IPMI configuration.
@@ -120,9 +129,9 @@ func (ipmi *IPMIConfig) Download() error {
 	return ipmi.Post(ipmi.downloadTarget, nil)
 }
 
-// UpdateService is the license manager instance associated with the system.
+// UpdateService is the update service instance associated with the system.
 type UpdateService struct {
-	redfish.UpdateService
+	schemas.UpdateService
 
 	sslCert    string
 	ipmiConfig string
@@ -131,7 +140,7 @@ type UpdateService struct {
 }
 
 // FromUpdateService gets the OEM instance of the UpdateService.
-func FromUpdateService(updateService *redfish.UpdateService) (*UpdateService, error) {
+func FromUpdateService(updateService *schemas.UpdateService) (*UpdateService, error) {
 	us := UpdateService{
 		UpdateService: *updateService,
 	}
@@ -139,13 +148,13 @@ func FromUpdateService(updateService *redfish.UpdateService) (*UpdateService, er
 	var t struct {
 		Actions struct {
 			Oem struct {
-				Install common.ActionTarget `json:"#SmcUpdateService.Install"`
+				Install schemas.ActionTarget `json:"#SmcUpdateService.Install"`
 			}
 		}
 		Oem struct {
 			Supermicro struct {
-				SSLCert    common.Link
-				IPMIConfig common.Link
+				SSLCert    schemas.Link
+				IPMIConfig schemas.Link
 			}
 		}
 	}
@@ -164,11 +173,11 @@ func FromUpdateService(updateService *redfish.UpdateService) (*UpdateService, er
 }
 
 // GetUpdateService will get a UpdateService instance from the service.
-func GetUpdateService(c common.Client, uri string) (*UpdateService, error) {
-	return common.GetObject[UpdateService](c, uri)
+func GetUpdateService(c schemas.Client, uri string) (*UpdateService, error) {
+	return schemas.GetObject[UpdateService](c, uri)
 }
 
-// Install performs an install of an update.
+// Install performs the installation of an update.
 func (us *UpdateService) Install(targets, installOptions []string) error {
 	if us.installTarget == "" {
 		return errors.New("install is not supported by this system")

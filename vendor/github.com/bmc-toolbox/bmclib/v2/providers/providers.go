@@ -1,3 +1,4 @@
+// Package providers defines feature flags and helpers shared by bmclib providers.
 package providers
 
 import "github.com/jacobweinstock/registrar"
@@ -21,8 +22,14 @@ const (
 	FeatureBmcReset registrar.Feature = "bmcreset"
 	// FeatureBootDeviceSet means an implementation the next boot device
 	FeatureBootDeviceSet registrar.Feature = "bootdeviceset"
-	// FeaturesVirtualMedia means an implementation can manage virtual media devices
+	// FeatureVirtualMedia means an implementation can manage virtual media devices
 	FeatureVirtualMedia registrar.Feature = "virtualmedia"
+	// FeatureSetHTTPBootURI means an implementation can set the URI UEFI HTTP Boot fetches its boot image from
+	FeatureSetHTTPBootURI registrar.Feature = "sethttpbooturi"
+	// FeatureSetNetworkBootEnabled means an implementation can enable/disable UEFI HTTP Boot and/or legacy PXE boot capability
+	FeatureSetNetworkBootEnabled registrar.Feature = "setnetworkbootenabled"
+	// FeatureSetHTTPBootTLSMode means an implementation can set UEFI HTTP Boot's TLS authentication mode
+	FeatureSetHTTPBootTLSMode registrar.Feature = "sethttpboottlsmode"
 	// FeatureMountFloppyImage means an implementation uploads a floppy image for mounting as virtual media.
 	//
 	// note: This is differs from FeatureVirtualMedia which is limited to accepting a URL to download the image from.
@@ -32,7 +39,7 @@ const (
 	// FeatureFirmwareInstall means an implementation that initiates the firmware install process
 	// FeatureFirmwareInstall means an implementation that uploads _and_ initiates the firmware install process
 	FeatureFirmwareInstall registrar.Feature = "firmwareinstall"
-	// FeatureFirmwareInstallSatus means an implementation that returns the firmware install status
+	// FeatureFirmwareInstallStatus means an implementation that returns the firmware install status
 	FeatureFirmwareInstallStatus registrar.Feature = "firmwareinstallstatus"
 	// FeatureInventoryRead means an implementation that returns the hardware and firmware inventory
 	FeatureInventoryRead registrar.Feature = "inventoryread"
@@ -78,4 +85,60 @@ const (
 
 	// FeatureBootProgress indicates that the implementation supports reading the BootProgress from the BMC
 	FeatureBootProgress registrar.Feature = "bootprogress"
+
+	// FeatureGetSecureBoot means an implementation that can report whether UEFI Secure Boot is enabled
+	FeatureGetSecureBoot registrar.Feature = "getsecureboot"
+
+	// FeatureSetSecureBoot means an implementation that can enable/disable UEFI Secure Boot
+	FeatureSetSecureBoot registrar.Feature = "setsecureboot"
+
+	// FeatureResetSecureBootKeys means an implementation that can reset the UEFI Secure Boot key databases
+	FeatureResetSecureBootKeys registrar.Feature = "resetsecurebootkeys"
+
+	// FeatureResetSecureBootDatabaseKeys means an implementation that can reset a single UEFI Secure Boot key database
+	FeatureResetSecureBootDatabaseKeys registrar.Feature = "resetsecurebootdatabasekeys"
+
+	// FeatureImportSecureBootCertificate means an implementation that can enroll a certificate into a single UEFI Secure Boot key database
+	FeatureImportSecureBootCertificate registrar.Feature = "importsecurebootcertificate"
+
+	// FeatureAllowCustomSecureBootKeys means an implementation that can enable/disable acceptance of custom UEFI Secure Boot keys
+	FeatureAllowCustomSecureBootKeys registrar.Feature = "allowcustomsecurebootkeys"
+
+	// FeatureGetChassisPowerMetrics means an implementation that can read chassis power readings and the configured power cap
+	FeatureGetChassisPowerMetrics registrar.Feature = "getchassispowermetrics"
+
+	// FeatureSetChassisPowerCap means an implementation that can set or clear the chassis power cap
+	FeatureSetChassisPowerCap registrar.Feature = "setchassispowercap"
+
+	// FeatureGetChassisFanSpeeds means an implementation that can read chassis fan speeds
+	FeatureGetChassisFanSpeeds registrar.Feature = "getchassisfanspeeds"
+
+	// FeatureGetChassisTemperatures means an implementation that can read chassis temperature sensors
+	FeatureGetChassisTemperatures registrar.Feature = "getchassistemperatures"
+
+	// FeatureGetManagerHTTPSCertificates means an implementation that can list the certificates installed for the manager HTTPS endpoint
+	FeatureGetManagerHTTPSCertificates registrar.Feature = "getmanagerhttpscertificates"
+
+	// FeatureGenerateManagerHTTPSCSR means an implementation that can generate a certificate signing request for the manager HTTPS endpoint
+	FeatureGenerateManagerHTTPSCSR registrar.Feature = "generatemanagerhttpscsr"
+
+	// FeatureReplaceManagerHTTPSCertificate means an implementation that can replace the certificate installed for the manager HTTPS endpoint
+	FeatureReplaceManagerHTTPSCertificate registrar.Feature = "replacemanagerhttpscertificate"
+	// FeatureGetTasks means an implementation that can list the BMC task collection (TaskService/Tasks)
+	FeatureGetTasks registrar.Feature = "gettasks"
+
+	// FeatureGetJobs means an implementation that can list the BMC job collection (JobService/Jobs)
+	FeatureGetJobs registrar.Feature = "getjobs"
+
+	// FeatureGetManagerEthernetInterfaces means an implementation that can read the manager (BMC) ethernet interfaces
+	FeatureGetManagerEthernetInterfaces registrar.Feature = "getmanagerethernetinterfaces"
+
+	// FeatureGetManagerNetworkProtocol means an implementation that can read the manager network protocol (management services and ports)
+	FeatureGetManagerNetworkProtocol registrar.Feature = "getmanagernetworkprotocol"
+
+	// FeatureSetManagerNetworkService means an implementation that can enable or disable a manager network service and set its port
+	FeatureSetManagerNetworkService registrar.Feature = "setmanagernetworkservice"
+
+	// FeatureSetManagerNTPServers means an implementation that can set the NTP servers of the manager
+	FeatureSetManagerNTPServers registrar.Feature = "setmanagerntpservers"
 )
