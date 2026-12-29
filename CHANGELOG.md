@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.5](https://github.com/bluesky-social/slagworks/compare/v0.7.4...v0.7.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** update container image digests ([#211](https://github.com/bluesky-social/slagworks/issues/211)) ([05bee5b](https://github.com/bluesky-social/slagworks/commit/05bee5b26bcfd3e1c4dfcc50c53144ff5164889a))
+
 ## [0.7.4](https://github.com/bluesky-social/slagworks/compare/v0.7.3...v0.7.4) (2026-12-29)
 
 
