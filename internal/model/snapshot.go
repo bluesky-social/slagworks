@@ -394,7 +394,12 @@ func (s SiteSnapshot) ContentHash() (string, error) {
 			if ifaces[a].Name != ifaces[b].Name {
 				return ifaces[a].Name < ifaces[b].Name
 			}
-			return ifaces[a].IP < ifaces[b].IP
+			if ifaces[a].IP != ifaces[b].IP {
+				return ifaces[a].IP < ifaces[b].IP
+			}
+			// Distinct NetBox interfaces can otherwise tie on every sort
+			// key, making an unchanged snapshot depend on list order.
+			return ifaces[a].NetBoxID < ifaces[b].NetBoxID
 		})
 	}
 	sort.Strings(copied.SSHKeys)
