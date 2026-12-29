@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/bluesky-social/slagworks/compare/v0.7.3...v0.7.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* update Go security dependencies and stabilize snapshot dispatch ([#213](https://github.com/bluesky-social/slagworks/issues/213)) ([8d5541e](https://github.com/bluesky-social/slagworks/commit/8d5541eb6da9a499e2b38ace0287cd6d4902e09c))
+
 ## [0.7.3](https://github.com/bluesky-social/slagworks/compare/v0.7.2...v0.7.3) (2026-12-08)
 
 
