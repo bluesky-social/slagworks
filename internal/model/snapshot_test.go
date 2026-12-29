@@ -116,19 +116,34 @@ func TestSiteSnapshotHashStableWithTieKeys(t *testing.T) {
 			},
 		}
 	}
-	a := SnapshotInterface{Name: "eno1", MAC: "aa:bb:cc:dd:ee:01", IP: "10.0.0.1/24"}
-	b := SnapshotInterface{Name: "bond0", MAC: "aa:bb:cc:dd:ee:01", IP: "10.0.0.2/24"}
-
-	h1, err := mkSnap([]SnapshotInterface{a, b}).ContentHash()
-	if err != nil {
-		t.Fatal(err)
-	}
-	h2, err := mkSnap([]SnapshotInterface{b, a}).ContentHash()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h1 != h2 {
-		t.Fatalf("hash flapped on tied-MAC interfaces: %s vs %s", h1, h2)
+	for _, tc := range []struct {
+		name string
+		a, b SnapshotInterface
+	}{
+		{
+			name: "shared MAC",
+			a:    SnapshotInterface{Name: "eno1", MAC: "aa:bb:cc:dd:ee:01", IP: "10.0.0.1/24"},
+			b:    SnapshotInterface{Name: "bond0", MAC: "aa:bb:cc:dd:ee:01", IP: "10.0.0.2/24"},
+		},
+		{
+			name: "shared MAC name and IP",
+			a:    SnapshotInterface{NetBoxID: 108, Name: "eth7", MAC: "aa:bb:cc:dd:ee:01"},
+			b:    SnapshotInterface{NetBoxID: 115, Name: "eth7", MAC: "aa:bb:cc:dd:ee:01"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h1, err := mkSnap([]SnapshotInterface{tc.a, tc.b}).ContentHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			h2, err := mkSnap([]SnapshotInterface{tc.b, tc.a}).ContentHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h1 != h2 {
+				t.Fatalf("hash flapped on tied interface keys: %s vs %s", h1, h2)
+			}
+		})
 	}
 }
 
