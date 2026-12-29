@@ -1,3 +1,4 @@
+// Package errors defines the error types and sentinel errors used across bmclib.
 package errors
 
 import (
@@ -15,7 +16,7 @@ var (
 	// ErrNotAuthenticated is returned when the session is not active.
 	ErrNotAuthenticated = errors.New("not authenticated")
 
-	// ErrNon200Response is returned when bmclib recieves an unexpected non-200 status code for a query
+	// ErrNon200Response is returned when bmclib receives an unexpected non-200 status code for a query
 	ErrNon200Response = errors.New("non-200 response returned for the endpoint")
 
 	// ErrNotImplemented is returned for not implemented methods called
@@ -90,6 +91,9 @@ var (
 	// ErrPowerStatusRead is returned when a power status read query fails
 	ErrPowerStatusRead = errors.New("error returning power status")
 
+	// ErrPowerStatusUnknown is returned when a provider's raw power state is not recognized
+	ErrPowerStatusUnknown = errors.New("unrecognized power status")
+
 	// ErrPowerStatusSet is returned when a power status set query fails
 	ErrPowerStatusSet = errors.New("error setting power status")
 
@@ -112,7 +116,7 @@ var (
 	ErrBMCColdResetRequired = errors.New("BMC cold reset required")
 
 	// ErrHostPowercycleRequired is returned when a host powercycle is required.
-	ErrHostPowercycleRequired = errors.New("Host power cycle required")
+	ErrHostPowercycleRequired = errors.New("host power cycle required")
 
 	// ErrSessionExpired is returned when the BMC session is not valid
 	// the receiver can then choose to request a new session.
@@ -126,8 +130,48 @@ var (
 
 	// ErrBMCUpdating is returned when the BMC is going through an update and will not serve other queries.
 	ErrBMCUpdating = errors.New("a BMC firmware update is in progress")
+
+	// ErrPowerControlNotFound is returned when no chassis exposes a Power resource with PowerControl
+	ErrPowerControlNotFound = errors.New("no chassis exposes a Power resource with PowerControl")
+
+	// ErrPowerCapSet is returned when the BMC rejects a power cap update
+	ErrPowerCapSet = errors.New("failed to set power cap")
+
+	// ErrChassisFansNotFound is returned when no chassis exposes fans through ThermalSubsystem or Thermal
+	ErrChassisFansNotFound = errors.New("no chassis exposes fans through ThermalSubsystem or Thermal")
+
+	// ErrChassisTemperaturesNotFound is returned when no chassis exposes temperature sensors through ThermalSubsystem or Thermal
+	ErrChassisTemperaturesNotFound = errors.New("no chassis exposes temperature sensors through ThermalSubsystem or Thermal")
+
+	// ErrManagerHTTPSCertificatesNotFound is returned when no manager exposes an HTTPS certificate collection
+	ErrManagerHTTPSCertificatesNotFound = errors.New("no manager exposes an HTTPS certificate collection")
+
+	// ErrCertificateServiceNotFound is returned when the BMC service root has no CertificateService
+	ErrCertificateServiceNotFound = errors.New("BMC has no CertificateService")
+	// ErrTaskServiceNotFound is returned when the BMC service root has no TaskService
+	ErrTaskServiceNotFound = errors.New("BMC has no TaskService")
+
+	// ErrJobServiceNotFound is returned when the BMC service root has no JobService
+	ErrJobServiceNotFound = errors.New("BMC has no JobService")
+
+	// ErrManagerEthernetInterfacesNotFound is returned when no manager exposes an EthernetInterfaces collection
+	ErrManagerEthernetInterfacesNotFound = errors.New("no manager exposes an EthernetInterfaces collection")
+
+	// ErrManagerNetworkProtocolNotFound is returned when no manager exposes a NetworkProtocol resource
+	ErrManagerNetworkProtocolNotFound = errors.New("no manager exposes a NetworkProtocol resource")
+
+	// ErrManagerNetworkServiceNotFound is returned when the manager NetworkProtocol resource does not report the requested service
+	ErrManagerNetworkServiceNotFound = errors.New("manager NetworkProtocol resource does not report the service")
+
+	// ErrManagerNetworkProtocolSet is returned when the BMC rejects an update of the manager NetworkProtocol resource
+	ErrManagerNetworkProtocolSet = errors.New("failed to update manager NetworkProtocol")
+
+	// ErrSecureBootDatabaseNotFound is returned when the requested UEFI Secure Boot key database
+	// (db, KEK, PK, dbx, ...) is not present in the SecureBootDatabases collection reported by the BMC.
+	ErrSecureBootDatabaseNotFound = errors.New("secure boot key database not found")
 )
 
+// ErrUnsupportedHardware is returned when an operation is attempted on unsupported hardware.
 type ErrUnsupportedHardware struct {
 	msg string
 }
@@ -136,6 +180,7 @@ func (e *ErrUnsupportedHardware) Error() string {
 	return fmt.Sprintf("Hardware not supported: %s", e.msg)
 }
 
+// NewErrUnsupportedHardware returns an ErrUnsupportedHardware with the given message.
 func NewErrUnsupportedHardware(s string) error {
 	return &ErrUnsupportedHardware{s}
 }

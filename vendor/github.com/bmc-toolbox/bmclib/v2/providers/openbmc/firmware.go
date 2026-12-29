@@ -7,16 +7,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bmc-toolbox/bmclib/v2/constants"
 	"github.com/bmc-toolbox/common"
+
+	"github.com/bmc-toolbox/bmclib/v2/constants"
+
+	"github.com/pkg/errors"
+	"github.com/stmcginnis/gofish/schemas"
 
 	bmcliberrs "github.com/bmc-toolbox/bmclib/v2/errors"
 	rfw "github.com/bmc-toolbox/bmclib/v2/internal/redfishwrapper"
-	"github.com/pkg/errors"
-	"github.com/stmcginnis/gofish/redfish"
 )
 
-// bmc client interface implementations methods
+// FirmwareInstallSteps returns the ordered steps required to install firmware for the given component.
 func (c *Conn) FirmwareInstallSteps(ctx context.Context, component string) ([]constants.FirmwareInstallStep, error) {
 	if err := c.deviceSupported(ctx); err != nil {
 		return nil, err
@@ -39,6 +41,7 @@ func (c *Conn) FirmwareInstallSteps(ctx context.Context, component string) ([]co
 	}
 }
 
+// FirmwareInstallUploadAndInitiate uploads the firmware image for the given component and initiates its install.
 func (c *Conn) FirmwareInstallUploadAndInitiate(ctx context.Context, component string, file *os.File) (taskID string, err error) {
 	if err := c.deviceSupported(ctx); err != nil {
 		return "", errNotOpenBMCDevice
@@ -71,7 +74,7 @@ func (c *Conn) FirmwareInstallUploadAndInitiate(ctx context.Context, component s
 }
 
 // returns an error when a bmc firmware install is active
-func (c *Conn) checkQueueability(component string, tasks []*redfish.Task) error {
+func (c *Conn) checkQueueability(component string, tasks []*schemas.Task) error {
 	errTaskActive := errors.New("A firmware job was found active for component: " + component)
 
 	for _, t := range tasks {
@@ -95,6 +98,6 @@ func (c *Conn) checkQueueability(component string, tasks []*redfish.Task) error 
 }
 
 // FirmwareTaskStatus returns the status of a firmware related task queued on the BMC.
-func (c *Conn) FirmwareTaskStatus(ctx context.Context, kind constants.FirmwareInstallStep, component, taskID, installVersion string) (state constants.TaskState, status string, err error) {
+func (c *Conn) FirmwareTaskStatus(ctx context.Context, _ constants.FirmwareInstallStep, component, taskID, installVersion string) (state constants.TaskState, status string, err error) {
 	return c.redfishwrapper.TaskStatus(ctx, taskID)
 }

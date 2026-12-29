@@ -1,7 +1,6 @@
 package lz4
 
 import (
-	"errors"
 	"io"
 
 	"github.com/pierrec/lz4/v4/internal/lz4block"
@@ -13,19 +12,22 @@ type crState int
 
 const (
 	crStateInitial crState = iota
-	crStateReading 
+	crStateReading
 	crStateFlushing
 	crStateDone
 )
 
 type CompressingReader struct {
-	state crState
-	src io.ReadCloser // source reader
-	level lz4block.CompressionLevel // how hard to try
-	frame *lz4stream.Frame // frame being built
-	in []byte
-	out ovWriter
-	handler func(int)
+	state      crState
+	err        error
+	src        io.ReadCloser             // source reader
+	level      lz4block.CompressionLevel // how hard to try
+	frame      *lz4stream.Frame          // frame being built
+	in         []byte
+	out        ovWriter
+	handler    func(int)
+	dict       []byte
+	compressor *lz4block.DictCompressor
 }
 
 // NewCompressingReader creates a reader which reads compressed data from
@@ -33,7 +35,7 @@ type CompressingReader struct {
 // We require an io.ReadCloser as an underlying source for compatibility
 // with Go's http.Request.
 func NewCompressingReader(src io.ReadCloser) *CompressingReader {
-	zrd := &CompressingReader {
+	zrd := &CompressingReader{
 		frame: lz4stream.NewFrame(),
 	}
 
@@ -74,8 +76,14 @@ func (zrd *CompressingReader) Apply(options ...Option) (err error) {
 func (*CompressingReader) private() {}
 
 func (zrd *CompressingReader) init() error {
+	if len(zrd.dict) > 0 && zrd.compressor == nil {
+		zrd.compressor = new(lz4block.DictCompressor)
+	}
+	if zrd.frame.Descriptor.Flags.DictID() && len(zrd.dict) == 0 {
+		return errDictIDWithoutDict
+	}
 	zrd.frame.InitW(&zrd.out, 1, false)
-	size := zrd.frame.Descriptor.Flags.BlockSizeIndex()
+	size := zrd.frame.BlockSizeIndex()
 	zrd.in = size.Get()
 	return zrd.frame.Descriptor.Write(zrd.frame, &zrd.out)
 }
@@ -85,9 +93,13 @@ func (zrd *CompressingReader) Read(p []byte) (n int, err error) {
 	defer func() {
 		if err != nil {
 			zrd.state = crStateDone
+			zrd.err = err
 		}
 	}()
 
+	if zrd.state == crStateDone {
+		return 0, zrd.err
+	}
 	if !zrd.out.reset(p) {
 		return len(p), nil
 	}
@@ -99,29 +111,26 @@ func (zrd *CompressingReader) Read(p []byte) (n int, err error) {
 			return
 		}
 		zrd.state = crStateReading
-	case crStateDone:
-		return 0, errors.New("This reader is done")
 	case crStateFlushing:
 		if zrd.out.dataPos > 0 {
 			n = zrd.out.dataPos
 			zrd.out.data = nil
 			zrd.out.dataPos = 0
 			return
-		} else {
-			zrd.state = crStateDone
-			return 0, io.EOF
 		}
+		zrd.state = crStateDone
+		return 0, io.EOF
 	}
 
 	for zrd.state == crStateReading {
 		block := zrd.frame.Blocks.Block
 
 		var rCount int
-		rCount, err = io.ReadFull(zrd.src, zrd.in)
+		rCount, err = readSourceBlock(zrd.src, zrd.in)
 		switch err {
 		case nil:
-			err = block.Compress(
-				zrd.frame, zrd.in[ : rCount], zrd.level,
+			err = block.CompressWithDict(
+				zrd.frame, zrd.in[:rCount], zrd.level, zrd.compressor, zrd.dict,
 			).Write(zrd.frame, &zrd.out)
 			zrd.handler(len(block.Data))
 			if err != nil {
@@ -134,10 +143,10 @@ func (zrd *CompressingReader) Read(p []byte) (n int, err error) {
 				zrd.out.data = nil
 				return
 			}
-		case io.EOF, io.ErrUnexpectedEOF: // read may be partial
+		case io.EOF: // read may be partial
 			if rCount > 0 {
-				err = block.Compress(
-					zrd.frame, zrd.in[ : rCount], zrd.level,
+				err = block.CompressWithDict(
+					zrd.frame, zrd.in[:rCount], zrd.level, zrd.compressor, zrd.dict,
 				).Write(zrd.frame, &zrd.out)
 				zrd.handler(len(block.Data))
 				if err != nil {
@@ -156,6 +165,8 @@ func (zrd *CompressingReader) Read(p []byte) (n int, err error) {
 			zrd.out.data = nil
 			return
 		default:
+			n = zrd.out.dataPos
+			zrd.out.data = nil
 			return
 		}
 	}
@@ -169,23 +180,24 @@ func (zrd *CompressingReader) Read(p []byte) (n int, err error) {
 func (zrd *CompressingReader) Reset(src io.ReadCloser) {
 	zrd.frame.Reset(1)
 	zrd.state = crStateInitial
+	zrd.err = nil
 	zrd.src = src
 	zrd.out.clear()
 }
 
 type ovWriter struct {
-	data []byte
-	ov []byte
+	data    []byte
+	ov      []byte
 	dataPos int
-	ovPos int
+	ovPos   int
 }
 
 func (wr *ovWriter) Write(p []byte) (n int, err error) {
-	count := copy(wr.data[wr.dataPos : ], p)
+	count := copy(wr.data[wr.dataPos:], p)
 	wr.dataPos += count
 
 	if count < len(p) {
-		wr.ov = append(wr.ov, p[count : ]...)
+		wr.ov = append(wr.ov, p[count:]...)
 	}
 
 	return len(p), nil
@@ -195,17 +207,17 @@ func (wr *ovWriter) reset(out []byte) bool {
 	ovRem := len(wr.ov) - wr.ovPos
 
 	if ovRem >= len(out) {
-		wr.ovPos += copy(out, wr.ov[wr.ovPos : ])
+		wr.ovPos += copy(out, wr.ov[wr.ovPos:])
 		return false
 	}
 
 	if ovRem > 0 {
-		copy(out, wr.ov[wr.ovPos : ])
-		wr.ov = wr.ov[ : 0]
+		copy(out, wr.ov[wr.ovPos:])
+		wr.ov = wr.ov[:0]
 		wr.ovPos = 0
 		wr.dataPos = ovRem
 	} else if wr.ovPos > 0 {
-		wr.ov = wr.ov[ : 0]
+		wr.ov = wr.ov[:0]
 		wr.ovPos = 0
 		wr.dataPos = 0
 	}
@@ -217,6 +229,6 @@ func (wr *ovWriter) reset(out []byte) bool {
 func (wr *ovWriter) clear() {
 	wr.data = nil
 	wr.dataPos = 0
-	wr.ov = wr.ov[ : 0]
+	wr.ov = wr.ov[:0]
 	wr.ovPos = 0
 }

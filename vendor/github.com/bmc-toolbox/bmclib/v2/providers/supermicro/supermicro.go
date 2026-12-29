@@ -1,3 +1,4 @@
+// Package supermicro implements a bmclib provider for Supermicro BMCs.
 package supermicro
 
 import (
@@ -5,6 +6,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,19 +18,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bmc-toolbox/common"
+	"github.com/stmcginnis/gofish/schemas"
+
+	"github.com/bmc-toolbox/bmclib/v2/bmc"
 	"github.com/bmc-toolbox/bmclib/v2/constants"
 	"github.com/bmc-toolbox/bmclib/v2/internal/httpclient"
 	"github.com/bmc-toolbox/bmclib/v2/internal/redfishwrapper"
 	"github.com/bmc-toolbox/bmclib/v2/internal/sum"
 	"github.com/bmc-toolbox/bmclib/v2/providers"
-	"github.com/bmc-toolbox/common"
-	"github.com/stmcginnis/gofish/redfish"
 
 	"github.com/go-logr/logr"
 	"github.com/jacobweinstock/registrar"
 	"github.com/pkg/errors"
 
-	bmclibconsts "github.com/bmc-toolbox/bmclib/v2/constants"
 	bmclibErrs "github.com/bmc-toolbox/bmclib/v2/errors"
 )
 
@@ -39,27 +42,45 @@ const (
 	ProviderProtocol = "vendorapi"
 )
 
-var (
-	// Features implemented
-	Features = registrar.Features{
-		providers.FeatureScreenshot,
-		providers.FeatureMountFloppyImage,
-		providers.FeatureUnmountFloppyImage,
-		providers.FeatureFirmwareUpload,
-		providers.FeatureFirmwareInstallUploaded,
-		providers.FeatureFirmwareTaskStatus,
-		providers.FeatureFirmwareInstallSteps,
-		providers.FeatureInventoryRead,
-		providers.FeaturePowerSet,
-		providers.FeaturePowerState,
-		providers.FeatureBmcReset,
-		providers.FeatureGetBiosConfiguration,
-		providers.FeatureSetBiosConfiguration,
-		providers.FeatureSetBiosConfigurationFromFile,
-		providers.FeatureResetBiosConfiguration,
-		providers.FeatureBootProgress,
-	}
-)
+// Features implemented
+var Features = registrar.Features{
+	providers.FeatureScreenshot,
+	providers.FeatureMountFloppyImage,
+	providers.FeatureUnmountFloppyImage,
+	providers.FeatureFirmwareUpload,
+	providers.FeatureFirmwareInstallUploaded,
+	providers.FeatureFirmwareTaskStatus,
+	providers.FeatureFirmwareInstallSteps,
+	providers.FeatureInventoryRead,
+	providers.FeaturePowerSet,
+	providers.FeaturePowerState,
+	providers.FeatureBmcReset,
+	providers.FeatureGetBiosConfiguration,
+	providers.FeatureSetBiosConfiguration,
+	providers.FeatureSetBiosConfigurationFromFile,
+	providers.FeatureResetBiosConfiguration,
+	providers.FeatureBootProgress,
+	providers.FeatureGetSecureBoot,
+	providers.FeatureSetSecureBoot,
+	providers.FeatureResetSecureBootKeys,
+	providers.FeatureResetSecureBootDatabaseKeys,
+	providers.FeatureImportSecureBootCertificate,
+	providers.FeatureSetHTTPBootURI,
+	providers.FeatureSetNetworkBootEnabled,
+	providers.FeatureGetChassisPowerMetrics,
+	providers.FeatureSetChassisPowerCap,
+	providers.FeatureGetChassisFanSpeeds,
+	providers.FeatureGetChassisTemperatures,
+	providers.FeatureGetManagerHTTPSCertificates,
+	providers.FeatureGenerateManagerHTTPSCSR,
+	providers.FeatureReplaceManagerHTTPSCertificate,
+	providers.FeatureGetTasks,
+	providers.FeatureGetJobs,
+	providers.FeatureGetManagerEthernetInterfaces,
+	providers.FeatureGetManagerNetworkProtocol,
+	providers.FeatureSetManagerNetworkService,
+	providers.FeatureSetManagerNTPServers,
+}
 
 // supports
 //
@@ -77,8 +98,9 @@ var (
 //   - bmc firmware install
 //   - floppy image mount
 
+// Config holds the optional configuration values for a Supermicro client.
 type Config struct {
-	HttpClient           *http.Client
+	HttpClient           *http.Client //nolint:revive // exported field kept for backwards compatibility
 	Port                 string
 	httpClientSetupFuncs []func(*http.Client)
 }
@@ -86,7 +108,8 @@ type Config struct {
 // Option for setting optional Client values
 type Option func(*Config)
 
-func WithHttpClient(httpClient *http.Client) Option {
+// WithHttpClient sets the http client used for the connection.
+func WithHttpClient(httpClient *http.Client) Option { //nolint:revive // exported option kept for backwards compatibility
 	return func(c *Config) {
 		c.HttpClient = httpClient
 	}
@@ -99,13 +122,23 @@ func WithSecureTLS(rootCAs *x509.CertPool) Option {
 	}
 }
 
+// WithPort sets the port used for the connection.
 func WithPort(port string) Option {
 	return func(c *Config) {
 		c.Port = port
 	}
 }
 
-// Connection details
+// compile-time assertions that the provider implements the BIOS configuration interfaces.
+var (
+	_ bmc.BiosConfigurationGetter     = (*Client)(nil)
+	_ bmc.BiosConfigurationSetter     = (*Client)(nil)
+	_ bmc.BiosConfigurationFileSetter = (*Client)(nil)
+	_ bmc.HTTPBootURISetter           = (*Client)(nil)
+	_ bmc.NetworkBootEnabledSetter    = (*Client)(nil)
+)
+
+// Client is a Supermicro BMC connection.
 type Client struct {
 	serviceClient *serviceClient
 	bmc           bmcQueryor
@@ -122,11 +155,11 @@ type bmcQueryor interface {
 	// returns the device model, that was queried previously with queryDeviceModel
 	deviceModel() (model string)
 	supportsInstall(component string) error
-	getBootProgress() (*redfish.BootProgress, error)
+	getBootProgress() (*schemas.BootProgress, error)
 	bootComplete() (bool, error)
 }
 
-// New returns connection with a Supermicro client initialized
+// NewClient returns a connection with a Supermicro client initialized.
 func NewClient(host, user, pass string, log logr.Logger, opts ...Option) *Client {
 	defaultConfig := &Config{
 		Port: "443",
@@ -267,7 +300,44 @@ func (c *Client) Inventory(ctx context.Context) (device *common.Device, err erro
 		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
 	}
 
-	return c.serviceClient.redfish.Inventory(ctx, false)
+	device, err = c.serviceClient.redfish.Inventory(ctx, false)
+	if err != nil {
+		return device, err
+	}
+
+	populateMainboardSerial(ctx, c.serviceClient.redfish, device)
+
+	return device, nil
+}
+
+// populateMainboardSerial fills in device.Mainboard.Serial from the Chassis
+// resource's Supermicro OEM extension: Chassis.SerialNumber is the case
+// serial, while the board's own serial is only available under
+// Oem.Supermicro.BoardSerialNumber.
+func populateMainboardSerial(ctx context.Context, rf *redfishwrapper.Client, device *common.Device) {
+	if rf == nil || device == nil || device.Mainboard == nil || device.Mainboard.Serial != "" {
+		return
+	}
+
+	chassis, err := rf.Chassis(ctx)
+	if err != nil {
+		return
+	}
+
+	for _, ch := range chassis {
+		if ch.ID != device.Mainboard.PhysicalID || len(ch.OEM) == 0 {
+			continue
+		}
+
+		var v struct {
+			Supermicro struct{ BoardSerialNumber string }
+		}
+		if json.Unmarshal(ch.OEM, &v) == nil {
+			device.Mainboard.Serial = v.Supermicro.BoardSerialNumber
+		}
+
+		return
+	}
 }
 
 // GetBiosConfiguration return bios configuration
@@ -356,7 +426,7 @@ func parseToken(body []byte) string {
 		return ""
 	}
 
-	re, err := regexp.Compile(fmt.Sprintf(`"%s", "(?P<token>.*)"`, key))
+	re, err := regexp.Compile(fmt.Sprintf(`%q, "(?P<token>.*)"`, key))
 	if err != nil {
 		return ""
 	}
@@ -401,6 +471,7 @@ func (c *Client) Name() string {
 	return ProviderName
 }
 
+// Screenshot captures a screenshot of the server console and returns the image bytes and file type.
 func (c *Client) Screenshot(ctx context.Context) (image []byte, fileType string, err error) {
 	fileType = "jpg"
 
@@ -529,9 +600,7 @@ func (c *serviceClient) supportsFirmwareInstall(model string) error {
 	return errors.Wrap(ErrModelUnsupported, "firmware install not supported for: "+model)
 }
 
-func (c *serviceClient) query(ctx context.Context, endpoint, method string, payload io.Reader, headers map[string]string, contentLength int64) ([]byte, int, error) {
-	var body []byte
-	var err error
+func (c *serviceClient) query(ctx context.Context, endpoint, method string, payload io.Reader, headers map[string]string, contentLength int64) (body []byte, statusCode int, err error) {
 	var req *http.Request
 
 	host := c.host
@@ -584,12 +653,11 @@ func (c *serviceClient) query(ctx context.Context, endpoint, method string, payl
 		if cookie.Name == "SID" && cookie.Value != "" {
 			req.AddCookie(cookie)
 		}
-
 	}
 
 	var reqDump []byte
 
-	if os.Getenv(bmclibconsts.EnvEnableDebug) == "true" {
+	if os.Getenv(constants.EnvEnableDebug) == "true" {
 		reqDump, _ = httputil.DumpRequestOut(req, true)
 	}
 
@@ -600,7 +668,7 @@ func (c *serviceClient) query(ctx context.Context, endpoint, method string, payl
 
 	// cookies are visible after the request has been made, so we dump the request and cookies here
 	// https://github.com/golang/go/issues/22745
-	if os.Getenv(bmclibconsts.EnvEnableDebug) == "true" {
+	if os.Getenv(constants.EnvEnableDebug) == "true" {
 		fmt.Println(string(reqDump))
 
 		for _, v := range req.Cookies() {
@@ -610,7 +678,7 @@ func (c *serviceClient) query(ctx context.Context, endpoint, method string, payl
 	}
 
 	// debug dump response
-	if os.Getenv(bmclibconsts.EnvEnableDebug) == "true" {
+	if os.Getenv(constants.EnvEnableDebug) == "true" {
 		respDump, _ := httputil.DumpResponse(resp, true)
 
 		fmt.Println(string(respDump))
@@ -621,7 +689,7 @@ func (c *serviceClient) query(ctx context.Context, endpoint, method string, payl
 		return body, 0, err
 	}
 
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	return body, resp.StatusCode, nil
 }
@@ -634,10 +702,108 @@ func hostIP(hostURL string) (string, error) {
 
 	if strings.Contains(hostURLParsed.Host, ":") {
 		return strings.Split(hostURLParsed.Host, ":")[0], nil
-
 	}
 
 	return hostURLParsed.Host, nil
+}
+
+// SetHTTPBootURI sets the URI UEFI HTTP Boot fetches its boot image from
+func (c *Client) SetHTTPBootURI(ctx context.Context, uri string) (ok bool, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return false, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.SetHTTPBootURI(ctx, uri)
+}
+
+// SetNetworkBootEnabled enables/disables UEFI HTTP Boot and/or legacy PXE boot capability
+func (c *Client) SetNetworkBootEnabled(ctx context.Context, httpEnabled, pxeEnabled *bool) (ok bool, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return false, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.SetNetworkBootEnabled(ctx, httpEnabled, pxeEnabled)
+}
+
+// GetSecureBoot returns whether UEFI Secure Boot is currently enabled
+func (c *Client) GetSecureBoot(ctx context.Context) (enabled bool, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return false, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetSecureBoot(ctx)
+}
+
+// SetSecureBoot enables or disables UEFI Secure Boot
+func (c *Client) SetSecureBoot(ctx context.Context, enable bool) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.SetSecureBoot(ctx, enable)
+}
+
+// ResetSecureBootKeys resets the UEFI Secure Boot key databases
+func (c *Client) ResetSecureBootKeys(ctx context.Context, resetType bmc.ResetSecureBootKeysType) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.ResetSecureBootKeys(ctx, resetType)
+}
+
+// ResetSecureBootDatabaseKeys resets a single UEFI Secure Boot key database
+func (c *Client) ResetSecureBootDatabaseKeys(ctx context.Context, database bmc.SecureBootDatabase, resetType bmc.ResetSecureBootDatabaseKeysType) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.ResetSecureBootDatabaseKeys(ctx, database, resetType)
+}
+
+// ImportSecureBootCertificate enrolls a certificate into a single UEFI Secure Boot key database
+func (c *Client) ImportSecureBootCertificate(ctx context.Context, database bmc.SecureBootDatabase, certificatePEM string) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.ImportSecureBootCertificate(ctx, database, certificatePEM)
+}
+
+// GetChassisPowerMetrics returns the chassis power readings and the configured power cap
+func (c *Client) GetChassisPowerMetrics(ctx context.Context) (metrics bmc.ChassisPowerMetrics, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return metrics, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetChassisPowerMetrics(ctx)
+}
+
+// SetChassisPowerCap sets the chassis power cap in watts; a nil limitWatts clears the cap
+func (c *Client) SetChassisPowerCap(ctx context.Context, limitWatts *float64) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.SetChassisPowerCap(ctx, limitWatts)
+}
+
+// GetChassisFanSpeeds returns the chassis fan readings
+func (c *Client) GetChassisFanSpeeds(ctx context.Context) (fans []bmc.ChassisFan, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetChassisFanSpeeds(ctx)
+}
+
+// GetChassisTemperatures returns the chassis temperature sensor readings
+func (c *Client) GetChassisTemperatures(ctx context.Context) (temperatures []bmc.ChassisTemperature, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetChassisTemperatures(ctx)
 }
 
 // SendNMI tells the BMC to issue an NMI to the device
@@ -646,11 +812,92 @@ func (c *Client) SendNMI(ctx context.Context) error {
 }
 
 // GetBootProgress allows a caller to follow along as the system goes through its boot sequence
-func (c *Client) GetBootProgress() (*redfish.BootProgress, error) {
+func (c *Client) GetBootProgress() (*schemas.BootProgress, error) {
 	return c.bmc.getBootProgress()
 }
 
 // BootComplete checks if this system has reached the last state for boot
 func (c *Client) BootComplete() (bool, error) {
 	return c.bmc.bootComplete()
+}
+
+// GetManagerHTTPSCertificates returns the certificates installed for the manager HTTPS endpoint
+func (c *Client) GetManagerHTTPSCertificates(ctx context.Context) (certificates []bmc.Certificate, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetManagerHTTPSCertificates(ctx)
+}
+
+// GenerateManagerHTTPSCSR generates a certificate signing request for the manager HTTPS endpoint
+func (c *Client) GenerateManagerHTTPSCSR(ctx context.Context, req *bmc.CSRRequest) (csrPEM string, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return "", errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GenerateManagerHTTPSCSR(ctx, req)
+}
+
+// ReplaceManagerHTTPSCertificate replaces the certificate installed for the manager HTTPS endpoint
+func (c *Client) ReplaceManagerHTTPSCertificate(ctx context.Context, certificatePEM string) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.ReplaceManagerHTTPSCertificate(ctx, certificatePEM)
+}
+
+// GetTasks returns the BMC task collection
+func (c *Client) GetTasks(ctx context.Context) (tasks []bmc.Task, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetTasks(ctx)
+}
+
+// GetJobs returns the BMC job collection
+func (c *Client) GetJobs(ctx context.Context) (jobs []bmc.Job, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetJobs(ctx)
+}
+
+// GetManagerEthernetInterfaces returns the manager (BMC) ethernet interfaces
+func (c *Client) GetManagerEthernetInterfaces(ctx context.Context) (interfaces []bmc.ManagerEthernetInterface, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetManagerEthernetInterfaces(ctx)
+}
+
+// GetManagerNetworkProtocol returns the manager network protocol resource: the BMC host name and management services
+func (c *Client) GetManagerNetworkProtocol(ctx context.Context) (protocol *bmc.ManagerNetworkProtocol, err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return nil, errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.GetManagerNetworkProtocol(ctx)
+}
+
+// SetManagerNetworkService enables or disables a manager network service; a non-nil port also sets its port
+func (c *Client) SetManagerNetworkService(ctx context.Context, service bmc.ManagerNetworkServiceName, enabled bool, port *int) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.SetManagerNetworkService(ctx, service, enabled, port)
+}
+
+// SetManagerNTPServers replaces the NTP server list of the manager; an empty list clears it
+func (c *Client) SetManagerNTPServers(ctx context.Context, servers []string) (err error) {
+	if c.serviceClient == nil || c.serviceClient.redfish == nil {
+		return errors.Wrap(bmclibErrs.ErrLoginFailed, "client not initialized")
+	}
+
+	return c.serviceClient.redfish.SetManagerNTPServers(ctx, servers)
 }
